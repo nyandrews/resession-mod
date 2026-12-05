@@ -1,6 +1,6 @@
 {
   "name": "resession",
-  "version": "2026.12.3",
+  "version": "2026.12.4",
   "description": "Shows prompt count, memory fill and plan usage above the prompt box, with a handoff button when it is time for a fresh session.",
   "types": "./types/index.d.ts",
   "userConfig": {

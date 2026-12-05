@@ -9,8 +9,13 @@ const reading = atom(
   { prompts: 0, percent: null, usd: null, fiveHour: null, week: null } as Reading,
 )
 
+// Works with or without a handoff skill installed: the ask spells out what the
+// note needs, so any copy of Claude can write it.
 const HANDOFF_ASK =
-  'This session has reached my limit. Run the handoff skill to write the handoff note, then start a new session that begins from that note.'
+  'This session has reached my limit. Please write a handoff note for a fresh session. ' +
+  'If you have a handoff skill, use it. Otherwise write the note yourself: what we are working on, ' +
+  'what is done, what is left to do next, and any files, decisions or instructions the next session needs. ' +
+  'Then start a new session that begins from that note if you can. If you cannot, show me the note so I can paste it into a new session.'
 
 // Five colors spread evenly over prompts 1 to 40. Which five comes from the
 // theme setting. Positions are (prompt - 1) / 39. Same values as the Mac app.
