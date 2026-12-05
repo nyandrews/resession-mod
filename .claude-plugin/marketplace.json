@@ -1,0 +1,11 @@
+{
+  "name": "resession",
+  "owner": { "name": "Mark Andrews" },
+  "plugins": [
+    {
+      "name": "resession",
+      "source": "./",
+      "description": "Prompt count, memory fill and plan usage above the prompt box, with a handoff button at your limit."
+    }
+  ]
+}

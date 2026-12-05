@@ -1,0 +1,30 @@
+{
+  "name": "resession",
+  "version": "2026.12.3",
+  "description": "Shows prompt count, memory fill and plan usage above the prompt box, with a handoff button when it is time for a fresh session.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "maxPrompts": {
+      "type": "number",
+      "title": "Prompt limit",
+      "description": "Show the handoff button after this many prompts.",
+      "default": 40,
+      "min": 1,
+      "max": 500
+    },
+    "maxContextPercent": {
+      "type": "number",
+      "title": "Context fill limit (%)",
+      "description": "Show the handoff button when the session's memory is this full.",
+      "default": 60,
+      "min": 10,
+      "max": 100
+    },
+    "theme": {
+      "type": "string",
+      "title": "Colors",
+      "description": "Color theme: original, calm-dusk, color-blind-safe, quiet-mono, ocean, soft-pastel, forest-to-ember or neon-night.",
+      "default": "original"
+    }
+  }
+}
