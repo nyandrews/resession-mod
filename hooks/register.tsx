@@ -207,7 +207,10 @@ export const register: Register = (on, options) => {
           <Button
             key="handoff"
             label="Hand off"
-            onPress={() => $.prompt.submit({ text: HANDOFF_ASK, asUser: true })}
+            onPress={async () => {
+              await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
+              $.ui.toast('Approve the new session in the chat window.')
+            }}
           />
         )}
       </Box>
