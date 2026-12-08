@@ -717,3 +717,21 @@ test('an older note with no dot size leaves the mod\'s own size', { options: { d
   expect(dots.every(d => (d?.props?.size ?? d?.size) === 'caption')).toBe(true)
   await ui.unmount()
 })
+
+test('a new choice in the Mac app shows within seconds, with nothing typed', { options: { limits: 'my-own' } }, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  stub(on, 40, 10, 0)
+  let note = '{"theme":"original","colors":["4B9F4A","A5CA18","F2CD37","FE8A18","C91A09"],"dotSize":"small"}'
+  on('env.get', () => ({ value: '/Users/someone' }))
+  on('fs.read', () => ({ value: note as any }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect((await dotColors(ui))[0]).toBe('#4b9f4a')
+  note = OCEAN_DARK.replace('}', ',"dotSize":"large"}')
+  await clock.advance(4000)
+  expect((await dotColors(ui))[0]).toBe('#4fddd0')
+  const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
+  expect(dots.every(d => (d?.props?.size ?? d?.size) === 'body')).toBe(true)
+  await ui.unmount()
+})

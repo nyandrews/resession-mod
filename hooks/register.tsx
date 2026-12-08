@@ -156,6 +156,8 @@ async function timeNow($: any): Promise<number> {
 }
 
 const MINUTE = 60_000
+// How often the mod looks for a new choice made in the Mac app.
+const LOOK = 3_000
 const DAY = 24 * 60 * MINUTE
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
@@ -321,18 +323,23 @@ let appColors: number[][] | null = null
 // The Mac app's dot size, the same way. It wins over the mod's own Dot size setting.
 let appDotSize: 'small' | 'medium' | 'large' | null = null
 
-async function readAppColors($: any): Promise<void> {
+// What the app's file said the last time it was read, to tell when it changes.
+let appNote = ''
+
+// Reads the app's file. Answers true when it has changed since the last look.
+async function readAppColors($: any): Promise<boolean> {
+  let note = ''
   try {
     const home = await $.env.get('HOME')
-    if (!home) return
-    const text = await $.fs.read(`${home}/${SHARED_FILE}`)
-    appColors = sharedColors(text)
-    appDotSize = sharedDotSize(text)
+    if (home) note = String(await $.fs.read(`${home}/${SHARED_FILE}`))
   } catch {
     // no Mac app here, or its file cannot be read: the mod's own setting is used
-    appColors = null
-    appDotSize = null
   }
+  if (note === appNote) return false
+  appNote = note
+  appColors = sharedColors(note)
+  appDotSize = sharedDotSize(note)
+  return true
 }
 
 // Reads the session again and saves what the bar shows. Automatic limits use the
@@ -363,6 +370,9 @@ export const register: Register = (on, options) => {
   const ownDotSize = DOT_SIZES[options.dotSize as keyof typeof DOT_SIZES] ?? DOT_SIZES.medium
   // Moves the countdowns on once a minute while nothing is typed.
   let tick: { cancel: () => void } | undefined
+  // Looks at the Mac app's choices every few seconds, so a change there shows here
+  // without waiting for the next prompt.
+  let look: { cancel: () => void } | undefined
   // The limit notice shows once each time a session reaches its limit.
   let isTold = false
 
@@ -372,8 +382,13 @@ export const register: Register = (on, options) => {
       tick?.cancel()
       tick = $.clock.every(MINUTE, async () => {
         const at = await timeNow($)
-        // A new color choice in the Mac app shows here within a minute.
-        await readAppColors($)
+        await update($, reading, r => ({ ...r, now: at }))
+      })
+      look?.cancel()
+      look = $.clock.every(LOOK, async () => {
+        if (!(await readAppColors($))) return
+        // Saving the reading again redraws the row in the new colors and size.
+        const at = await timeNow($)
         await update($, reading, r => ({ ...r, now: at }))
       })
     } catch {
