@@ -254,10 +254,12 @@ test('when the full line would not fit, the short form shows', OWN, async ($, on
   stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, weekLeft))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
+  // The word "prompts" goes so that all ten dots can stay.
   const ui = await $.ui.mount(NARROW)
-  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
-  expect(line).toContain('12 of 40 prompts')
-  expect(line).toContain('21% memory')
+  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
+  expect(line).toContain('12 of 40 · 21% memory')
+  expect(line).not.toContain('prompts')
+  expect((await dotColors(ui)).length).toBe(10)
   expect(line).toContain(`5h 40% ↻ 2h 10m · week 18% ↻ ${dayName(NOW + weekLeft)}`)
   expect(line).not.toContain('plan:')
   await ui.unmount()
@@ -552,10 +554,34 @@ test('a narrow window drops to one dot before it drops any numbers', async ($, o
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 66 } })
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 64 } })
   expect((await dotColors(ui)).length).toBe(1)
   expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
     '3 of 15 prompts · 12% memory │ 5h 23.5% · week 8%',
+  )
+  await ui.unmount()
+})
+
+test('the word "prompts" goes before the ten dots do', async ($, on) => {
+  stubAuto(on, 3, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 66 } })
+  expect((await dotColors(ui)).length).toBe(10)
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe(
+    '3 of 15 · 12% memory │ 5h 23.5% · week 8%',
+  )
+  await ui.unmount()
+})
+
+test('with one dot, the word "prompts" goes before the plan numbers do', async ($, on) => {
+  stubAuto(on, 3, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 58 } })
+  expect((await dotColors(ui)).length).toBe(1)
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe(
+    '3 of 15 · 12% memory │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })

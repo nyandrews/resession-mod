@@ -398,6 +398,8 @@ export const register: Register = (on, options) => {
     const memory = r.percent == null ? '' : ` · ${r.percent}% memory`
     // Beside a headline the count is shortened to "12 of 15" to leave room.
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
+    // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
+    const bare = `${r.prompts} of ${maxPrompts}${memory}`
     const left = isFilling ? `${detail(r.prompts, r.percent ?? 0, limits)} · ` : ''
     // Plan users see how much of their plan is used. Dollars only show when
     // Claude reports no plan limits (pay-per-use), where they are a real cost.
@@ -407,12 +409,14 @@ export const register: Register = (on, options) => {
     // A thin upright line parts this session's numbers from the plan's.
     const withPlan = (session: string, plan: string) => (plan ? `${session} │ ${plan}` : session)
     // From the fullest row to the barest. The first that fits the room shows.
-    // Words go before dots, and the numbers themselves are never dropped.
+    // Words go before dots, and the session's numbers are never dropped.
     const choices = [
       { dots: DOTS, words: withPlan(`${left}${head}`, plans.full) },
       { dots: DOTS, words: withPlan(`${left}${head}`, plans.short) },
       { dots: DOTS, words: withPlan(head, plans.short) },
+      { dots: DOTS, words: withPlan(bare, plans.short) },
       { dots: 1, words: withPlan(head, plans.short) },
+      { dots: 1, words: withPlan(bare, plans.short) },
       { dots: 1, words: head },
     ]
     // Cells taken by the headline, the button and the gaps around them.
