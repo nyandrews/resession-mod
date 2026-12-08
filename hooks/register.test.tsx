@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const BAND = {
   plugin: 'resession',
@@ -6,6 +6,15 @@ const BAND = {
   component: 'AbovePrompt',
   props: { hasSurvey: false },
 } as const
+
+// The button is always there. Its words change at the limit.
+async function buttonWords(ui: any): Promise<string | undefined> {
+  const button: any = await ui.find({ type: 'Button' })
+  return button?.props?.label ?? button?.label ?? button?.text
+}
+
+// The older tests were written for fixed limits of 40 prompts and 60% memory.
+const OWN = { options: { limits: 'my-own' } } as const
 
 const PLAN_LIMITS = [
   { kind: 'five_hour', percentUsed: 23.5 },
@@ -20,7 +29,7 @@ function stub(on: any, turns: number, percent: number, usd: number, rateLimits =
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
 }
 
-test('at 3 prompts the band shows the count and no button', async ($, on) => {
+test('at 3 prompts the band shows the count and a plain Hand off button', OWN, async ($, on) => {
   stub(on, 3, 12, 0.5)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -31,13 +40,14 @@ test('at 3 prompts the band shows the count and no button', async ($, on) => {
   expect(line).toContain('plan: 23.5% of 5 hours, 8% of week')
   // A plan user never sees a dollar figure.
   expect(line).not.toContain('$')
-  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  expect(await buttonWords(ui)).toBe('Hand off')
   await ui.unmount()
 })
 
-test('at 40 prompts the handoff button appears and asks for a handoff', async ($, on) => {
+test('at 40 prompts the handoff button appears and asks for a handoff', OWN, async ($, on) => {
   stub(on, 40, 55, 3.2)
   const sent: string[] = []
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('prompt.submit', (_: any, e: any) => {
     sent.push(e.text)
     return { text: e.text }
@@ -45,28 +55,102 @@ test('at 40 prompts the handoff button appears and asks for a handoff', async ($
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /fresh session/ }))?.text).toContain(
-    'Time for a fresh session',
-  )
+  expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
   await ui.press({ key: 'handoff' })
   expect(sent.length).toBe(1)
   expect(sent[0]).toContain('handoff')
   await ui.unmount()
 })
 
-test('a full context shows the button even at 5 prompts', async ($, on) => {
+test('on desktop, Hand off opens a new session and asks Claude for nothing', OWN, async ($, on) => {
+  stub(on, 40, 55, 3.2)
+  const ran: string[][] = []
+  const sent: string[] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('prompt.submit', (_: any, e: any) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/Users/me/My Project', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'handoff' })
+  expect(ran.length).toBe(1)
+  expect(ran[0][0]).toBe('open')
+  expect(ran[0][1].startsWith('claude://code/new?q=')).toBe(true)
+  expect(decodeURIComponent(ran[0][1])).toContain('Pick up where I left off.')
+  expect(ran[0][1]).toContain('&folder=%2FUsers%2Fme%2FMy%20Project')
+  expect(sent.length).toBe(0)
+  await ui.unmount()
+})
+
+test('on desktop, if the new session cannot be opened, Hand off asks for a note', OWN, async ($, on) => {
+  stub(on, 40, 55, 3.2)
+  const sent: string[] = []
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'no handler', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('prompt.submit', (_: any, e: any) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'handoff' })
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('handoff')
+  await ui.unmount()
+})
+
+test('in the terminal, Hand off asks for a note and opens nothing', OWN, async ($, on) => {
+  stub(on, 40, 55, 3.2)
+  const ran: string[][] = []
+  const sent: string[] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('prompt.submit', (_: any, e: any) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'handoff' })
+  expect(ran.length).toBe(0)
+  expect(sent.length).toBe(1)
+  await ui.unmount()
+})
+
+test('a brand new session with nothing typed shows 0 and a plain Hand off button', { options: { limits: 'my-own', maxPrompts: 1, maxContextPercent: 60 } }, async ($, on) => {
+  stub(on, 1, 0, 0)
+  on('session.info', () => ({ value: { transcriptPath: '/nowhere/new-session.jsonl' } as any }))
+  on('fs.exists', () => ({ value: false }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain('0 of 1 prompts')
+  expect(await buttonWords(ui)).toBe('Hand off')
+  await ui.unmount()
+})
+
+test('a full context shows the button even at 5 prompts', OWN, async ($, on) => {
   stub(on, 5, 70, 1)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(BAND)
-  expect(await ui.find({ type: 'Button' })).toBeDefined()
+  expect(await buttonWords(ui)).toBe('Hand off now')
   await ui.unmount()
 })
 
 // Claude's plain figure is measured against the model's full memory. Claude starts a
 // fresh summary earlier than that, at the size /context shows. 165,000 of 400,000 is
 // 41%, the number the person sees in Claude, not 16%.
-test('memory is measured against the size Claude shows in /context', async ($, on) => {
+test('memory is measured against the size Claude shows in /context', OWN, async ($, on) => {
   on('session.turns', () => ({ value: 8 }))
   on('session.usage', () => ({
     value: {
@@ -90,19 +174,17 @@ test('memory is measured against the size Claude shows in /context', async ($, o
   await ui.unmount()
 })
 
-test('a changed prompt limit is respected', { options: { maxPrompts: 10, maxContextPercent: 60 } }, async ($, on) => {
+test('a changed prompt limit is respected', { options: { limits: 'my-own', maxPrompts: 10, maxContextPercent: 60 } }, async ($, on) => {
   stub(on, 10, 5, 1)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /fresh session/ }))?.text).toContain(
-    'Time for a fresh session',
-  )
-  expect(await ui.find({ type: 'Button' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
+  expect(await buttonWords(ui)).toBe('Hand off now')
   await ui.unmount()
 })
 
-test('with no plan limits reported, the dollar cost shows instead', async ($, on) => {
+test('with no plan limits reported, the dollar cost shows instead', OWN, async ($, on) => {
   stub(on, 3, 12, 0.5, [])
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -113,6 +195,9 @@ test('with no plan limits reported, the dollar cost shows instead', async ($, on
   await ui.unmount()
 })
 
+// Too narrow for ten dots, so one dot shows.
+const TIGHT = { ...BAND, props: { hasSurvey: false, bodyColumns: 20 } } as const
+
 for (const [turns, color] of [
   [1, '#4b9f4a'],
   [10, '#a5ca18'],
@@ -120,13 +205,391 @@ for (const [turns, color] of [
   [30, '#fe8a18'],
   [40, '#c91a09'],
 ] as const) {
-  test(`the dot is ${color} at prompt ${turns} of 40`, async ($, on) => {
+  test(`a single dot is ${color} at prompt ${turns} of 40`, OWN, async ($, on) => {
     stub(on, turns, 0, 0)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-    const ui = await $.ui.mount(BAND)
+    const ui = await $.ui.mount(TIGHT)
     const dot: any = await ui.find({ type: 'Text', text: /●/ })
     expect(dot?.props?.color ?? dot?.color).toBe(color)
+    await ui.unmount()
+  })
+}
+
+// Reset countdowns. The clock starts at a fixed moment so the wording is exact.
+const NOW = Date.UTC(2026, 11, 8, 15, 0, 0)
+const MIN = 60_000
+const HOUR = 60 * MIN
+const iso = (ms: number) => new Date(ms).toISOString()
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const dayName = (ms: number) => DAY_NAMES[new Date(ms).getDay()]
+
+function limitsWithResets(fiveHourLeft: number, weekLeft: number) {
+  return [
+    { kind: 'five_hour', percentUsed: 40, resetsAt: iso(NOW + fiveHourLeft) },
+    { kind: 'seven_day', percentUsed: 18, resetsAt: iso(NOW + weekLeft) },
+  ]
+}
+
+const WIDE = { ...BAND, props: { hasSurvey: false, bodyColumns: 140 } } as const
+const NARROW = { ...BAND, props: { hasSurvey: false, bodyColumns: 84 } } as const
+
+test('with room, each plan limit says when it resets', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const weekLeft = 51 * HOUR
+  stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, weekLeft))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(WIDE)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain(
+    `plan: 40% of 5 hours (resets in 2h 10m), 18% of week (resets ${dayName(NOW + weekLeft)})`,
+  )
+  await ui.unmount()
+})
+
+test('when the full line would not fit, the short form shows', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const weekLeft = 51 * HOUR
+  stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, weekLeft))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(NARROW)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain('12 of 40 prompts')
+  expect(line).toContain('21% memory')
+  expect(line).toContain(`5h 40% ↻ 2h 10m · week 18% ↻ ${dayName(NOW + weekLeft)}`)
+  expect(line).not.toContain('plan:')
+  await ui.unmount()
+})
+
+test('under an hour shows minutes only, and a weekly reset within a day counts down', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  stub(on, 12, 21, 0, limitsWithResets(35 * MIN, 5 * HOUR))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(WIDE)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain('40% of 5 hours (resets in 35m), 18% of week (resets in 5h)')
+  await ui.unmount()
+})
+
+test('a reset time already past is left out', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  stub(on, 12, 21, 0, limitsWithResets(-5 * MIN, 51 * HOUR))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(WIDE)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain('plan: 40% of 5 hours, 18% of week (resets')
+  await ui.unmount()
+})
+
+test('the countdown moves on while nothing is typed', OWN, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(WIDE)
+  await clock.advance(60 * MIN)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
+  expect(line).toContain('(resets in 1h 10m)')
+  await ui.unmount()
+})
+
+// Automatic limits: the same sum as the Mac app (AutoLimits.swift).
+// The memory size here is 400,000, the size the Mac app starts from.
+function stubAuto(on: any, turns: number, percent: number) {
+  on('session.turns', () => ({ value: turns }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 400000, percent }, rateLimits: PLAN_LIMITS, cost: { usd: 0 } },
+  }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+}
+
+test('automatic limits start at 15 prompts, as in the Mac app', async ($, on) => {
+  stubAuto(on, 3, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('3 of 15 prompts')
+  expect(await buttonWords(ui)).toBe('Hand off')
+  await ui.unmount()
+})
+
+test('automatic limits show the button at 15 prompts', async ($, on) => {
+  stubAuto(on, 15, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect(await buttonWords(ui)).toBe('Hand off now')
+  await ui.unmount()
+})
+
+test('automatic limits show the button at 45% memory', async ($, on) => {
+  stubAuto(on, 4, 45)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect(await buttonWords(ui)).toBe('Hand off now')
+  await ui.unmount()
+})
+
+// A saved session file: 10 typed prompts, 20 replies growing by 400 each from 50,000.
+// The Mac app's sum gives sqrt(2 * 70000 / 40) = 59 replies, at 2 replies a prompt
+// that is 30 prompts.
+function sessionFile(): string {
+  const rows: any[] = [{ type: 'custom-title', customTitle: 'Mod work (2)' }]
+  for (let i = 0; i < 10; i++) {
+    rows.push({ type: 'user', cwd: '/Users/me/Moved Here', message: { content: `prompt ${i}` } })
+    rows.push({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } })
+    for (let k = 0; k < 2; k++) {
+      const n = i * 2 + k
+      const reply = {
+        type: 'assistant',
+        message: { id: `msg_${n}`, usage: { input_tokens: 10, cache_read_input_tokens: 49990 + n * 400 } },
+      }
+      // Claude saves one reply as more than one row.
+      rows.push(reply, reply)
+    }
+  }
+  return rows.map(r => JSON.stringify(r)).join('\n') + '\n'
+}
+
+function stubFile(on: any, text: string) {
+  const bytes = new TextEncoder().encode(text)
+  on('session.info', () => ({ value: { transcriptPath: '/saved/abc-123.jsonl' } as any }))
+  on('fs.exists', () => ({ value: true }))
+  on('fs.stat', () => ({ value: { size: bytes.length } as any }))
+  on('fs.read', (_: any, e: any) => ({
+    value: { base64: bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)).toBase64() } as any,
+  }))
+}
+
+test('automatic limits follow how the session grows', async ($, on) => {
+  stubAuto(on, 99, 12)
+  stubFile(on, sessionFile())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('10 of 30 prompts')
+  await ui.unmount()
+})
+
+test('Hand off sends the same message as the Mac app', async ($, on) => {
+  stubAuto(on, 99, 90)
+  stubFile(on, sessionFile())
+  const ran: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'handoff' })
+  const [link, inFolder] = ran[0][1].split('&folder=')
+  expect(decodeURIComponent(link.replace('claude://code/new?q=', ''))).toBe(
+    'Pick up where I left off.\n\n' +
+      '1. Tell me where my last session stopped, in a few plain lines.\n' +
+      '2. Ask me what to work on next.\n' +
+      '3. Offer to put the old session away. If I say no, leave it.\n' +
+      '4. Rename this session to "Mod work (3)".\n\n' +
+      'Keep it short and in everyday words.\n\n' +
+      'For Claude: the last session is saved at /saved/abc-123.jsonl (session id abc-123).',
+  )
+  // The folder the session works in now, not the one it started in.
+  expect(decodeURIComponent(inFolder)).toBe('/Users/me/Moved Here')
+  await ui.unmount()
+})
+
+test('the limit notice shows once, even when the count jumps past the limit', async ($, on) => {
+  let turns = 12
+  on('session.turns', () => ({ value: turns }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 400000, percent: 10 }, rateLimits: PLAN_LIMITS, cost: { usd: 0 } },
+  }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  mock.clock(on, { now: NOW })
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
+  const notices: string[] = []
+  on('ui.toast', (_: any, e: any) => {
+    notices.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(notices.length).toBe(0)
+  turns = 17
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(notices).toEqual(['Handoff limit reached. Time to hand off.'])
+})
+
+// The same three stages and words as the Mac app's window (Glance.swift).
+const ROOMY = { ...BAND, props: { hasSurvey: false, bodyColumns: 200 } } as const
+
+test('with plenty of room there is no headline', async ($, on) => {
+  stubAuto(on, 11, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect(await ui.find({ type: 'Text', text: /Getting full|hand off/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('11 of 15 prompts')
+  await ui.unmount()
+})
+
+test('from three quarters of the way it says Getting full and how many prompts are left', async ($, on) => {
+  stubAuto(on, 12, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /Getting/ }))?.text).toBe('Getting full')
+  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
+  expect(line).toContain('3 prompts left · 12 of 15 · 12% memory │ plan: 23.5% of 5 hours')
+  expect(line).toContain('plan: 23.5% of 5 hours')
+  expect(await buttonWords(ui)).toBe('Hand off')
+  await ui.unmount()
+})
+
+test('when memory is the closer limit, Getting full speaks of memory', async ($, on) => {
+  stubAuto(on, 4, 40)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 40% memory')
+  await ui.unmount()
+})
+
+test('at the limit it says Time to hand off and the numbers stay', async ($, on) => {
+  stubAuto(on, 15, 38)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toContain('15 of 15 · 38% memory │ plan:')
+  expect(await buttonWords(ui)).toBe('Hand off now')
+  await ui.unmount()
+})
+
+test('in a narrow window the extra words go and the numbers stay', async ($, on) => {
+  stubAuto(on, 12, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 60 } })
+  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
+  expect(line).toContain('12 of 15 · 12% memory')
+  expect(line).not.toContain('left')
+  expect(line).not.toContain('plan:')
+  await ui.unmount()
+})
+
+// Ten dots, filled the way the Mac app's menu bar fills them (MeterDots.swift).
+async function dotColors(ui: any): Promise<(string | undefined)[]> {
+  const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
+  return dots.map(d => d?.props?.color ?? d?.color)
+}
+
+test('with room there are ten dots, and 3 of 15 prompts lights two', async ($, on) => {
+  stubAuto(on, 3, 5)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  const colors = await dotColors(ui)
+  expect(colors.length).toBe(10)
+  expect(colors.filter(c => c != null).length).toBe(2)
+  expect(colors[0]).toBe('#4b9f4a')
+  await ui.unmount()
+})
+
+test('nothing typed yet lights no dots', async ($, on) => {
+  stubAuto(on, 0, 0)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  const colors = await dotColors(ui)
+  expect(colors.length).toBe(10)
+  expect(colors.filter(c => c != null).length).toBe(0)
+  await ui.unmount()
+})
+
+test('at the limit all ten dots are lit, green to red', async ($, on) => {
+  stubAuto(on, 15, 10)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  const colors = await dotColors(ui)
+  expect(colors.filter(c => c != null).length).toBe(10)
+  expect(colors[0]).toBe('#4b9f4a')
+  expect(colors[9]).toBe('#c91a09')
+  await ui.unmount()
+})
+
+test('the dots use the chosen colors', { options: { theme: 'ocean' } }, async ($, on) => {
+  stubAuto(on, 15, 10)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  const colors = await dotColors(ui)
+  expect(colors[0]).toBe('#2ec4b6')
+  expect(colors[9]).toBe('#8b2fb8')
+  await ui.unmount()
+})
+
+test('an upright line parts the session numbers from the plan numbers', async ($, on) => {
+  stubAuto(on, 3, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
+    '3 of 15 prompts · 12% memory │ plan: 23.5% of 5 hours, 8% of week',
+  )
+  await ui.unmount()
+})
+
+test('a narrow window drops to one dot before it drops any numbers', async ($, on) => {
+  stubAuto(on, 3, 12)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 66 } })
+  expect((await dotColors(ui)).length).toBe(1)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
+    '3 of 15 prompts · 12% memory │ 5h 23.5% · week 8%',
+  )
+  await ui.unmount()
+})
+
+test('Hand off works before the limit too', async ($, on) => {
+  stubAuto(on, 3, 12)
+  const ran: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect(await buttonWords(ui)).toBe('Hand off')
+  await ui.press({ key: 'handoff' })
+  expect(ran.length).toBe(1)
+  expect(ran[0][1].startsWith('claude://code/new?q=')).toBe(true)
+  await ui.unmount()
+})
+
+for (const [choice, size] of [
+  ['small', 'footnote'],
+  ['medium', 'body'],
+  ['large', 'heading'],
+] as const) {
+  test(`${choice} dots are drawn at the ${size} size`, { options: { dotSize: choice } }, async ($, on) => {
+    stubAuto(on, 3, 12)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+    const ui = await $.ui.mount(ROOMY)
+    const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
+    expect(dots.length).toBe(10)
+    expect(dots.every(d => (d?.props?.size ?? d?.size) === size)).toBe(true)
     await ui.unmount()
   })
 }

@@ -2,11 +2,24 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Reading } from '../types'
+import { autoLimits, detail, headline, nextHandoffName, share } from './limits'
+import type { Limits } from './limits'
 import { themeColors } from './themes'
 
 const reading = atom(
   { plugin: 'resession', key: 'reading' } as const,
-  { prompts: 0, percent: null, usd: null, fiveHour: null, week: null } as Reading,
+  {
+    prompts: 0,
+    percent: null,
+    usd: null,
+    fiveHour: null,
+    week: null,
+    fiveHourResets: null,
+    weekResets: null,
+    now: null,
+    maxPrompts: null,
+    maxPercent: null,
+  } as Reading,
 )
 
 // Works with or without a handoff skill installed: the ask spells out what the
@@ -17,15 +30,53 @@ const HANDOFF_ASK =
   'what is done, what is left to do next, and any files, decisions or instructions the next session needs. ' +
   'Then start a new session that begins from that note if you can. If you cannot, show me the note so I can paste it into a new session.'
 
+// In the desktop app on a Mac, Hand off opens the new session itself, with the same
+// link and wording as the Mac app's button. Asking Claude to open one does not work:
+// a request sent by a button does not count as the person's own, so Claude is refused.
+// The folder this session works in, so the new session opens in the same one.
+let folder = ''
+
+// The same message the Mac app's button sends. Plain words for the person reading
+// it. The file and ID go last, labelled for Claude.
+function freshSessionLink(): string {
+  const path = seen.path || 'the newest session file'
+  const id = seen.path ? seen.path.split('/').pop()!.replace(/\.jsonl$/, '') : ''
+  const steps = [
+    'Tell me where my last session stopped, in a few plain lines.',
+    'Ask me what to work on next.',
+  ]
+  if (id) steps.push('Offer to put the old session away. If I say no, leave it.')
+  if (seen.title) steps.push(`Rename this session to "${nextHandoffName(seen.title)}".`)
+  const ask =
+    'Pick up where I left off.\n\n' +
+    steps.map((step, i) => `${i + 1}. ${step}`).join('\n') +
+    '\n\nKeep it short and in everyday words.' +
+    `\n\nFor Claude: the last session is saved at ${path}` +
+    (id ? ` (session id ${id}).` : '.')
+  // The folder the session works in now. It can move after the session starts.
+  const where = seen.cwd || folder
+  const inFolder = where ? `&folder=${encodeURIComponent(where)}` : ''
+  return `claude://code/new?q=${encodeURIComponent(ask)}${inFolder}`
+}
+
 // Five colors spread evenly over prompts 1 to 40. Which five comes from the
 // theme setting. Positions are (prompt - 1) / 39. Same values as the Mac app.
 const AT = [0, 9 / 39, 19 / 39, 29 / 39, 1]
 const ORANGE = '#fe8a18'
+// How many dots the row shows when there is room, as in the Mac app's menu bar.
+const DOTS = 10
+// The three dot sizes, as in the Mac app. The terminal has one size and ignores it.
+const DOT_SIZES = { small: 'footnote', medium: 'body', large: 'heading' } as const
 
-// 0 at the first count, 1 at the limit.
+// 0 at the first prompt, 1 at the limit.
 function progress(count: number, limit: number): number {
   if (limit <= 1) return count >= limit ? 1 : 0
   return Math.min(1, Math.max(0, (count - 1) / (limit - 1)))
+}
+
+// Memory starts at 0, not 1, so it is measured plainly against its limit.
+function memoryProgress(percent: number, limit: number): number {
+  return Math.min(1, Math.max(0, percent / Math.max(1, limit)))
 }
 
 function tone(p: number, colors: number[][]): string {
@@ -45,6 +96,7 @@ function tone(p: number, colors: number[][]): string {
 }
 
 type Context = {
+  window?: number
   tokens?: number
   percent?: number
   breakdown?: { rawMaxTokens: number; percentage: number }
@@ -65,24 +117,107 @@ function toReading(
   prompts: number,
   percent: number | undefined,
   usd: number | undefined,
-  limits: readonly { kind: string; percentUsed: number }[],
+  limits: readonly { kind: string; percentUsed: number; resetsAt?: string }[],
+  now: number,
+  max: Limits,
 ): Reading {
   const pick = (kind: string) =>
     limits.find(l => l.kind === kind)?.percentUsed ?? null
+  const resets = (kind: string) =>
+    limits.find(l => l.kind === kind)?.resetsAt ?? null
   return {
     prompts,
     percent: percent ?? null,
     usd: usd ?? null,
     fiveHour: pick('five_hour'),
     week: pick('seven_day'),
+    fiveHourResets: resets('five_hour'),
+    weekResets: resets('seven_day'),
+    now,
+    maxPrompts: max.prompts,
+    maxPercent: max.percent,
   }
 }
 
-// Counts typed prompts straight from the session's saved file, the same way the
-// Mac app does, so a summary squeeze by Claude cannot restart the count. It
+// The time now. Claude's own clock where there is one, the computer's otherwise.
+async function timeNow($: any): Promise<number> {
+  try {
+    const now = await $.clock.now()
+    if (typeof now === 'number') return now
+  } catch {
+    // no clock here
+  }
+  return Date.now()
+}
+
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+type ResetLabel = { text: string; isCountdown: boolean }
+
+// When a plan limit starts over: a countdown inside a day ("2h 10m", "35m"),
+// the day's name beyond that ("Thu"). Nothing once the time has passed or
+// when Claude gave no time.
+function resetLabel(resetsAt: string | null | undefined, now: number): ResetLabel | null {
+  if (!resetsAt) return null
+  const at = Date.parse(resetsAt)
+  if (Number.isNaN(at)) return null
+  const left = at - now
+  if (left <= 0) return null
+  if (left >= DAY) return { text: DAYS[new Date(at).getDay()], isCountdown: false }
+  const minutes = Math.ceil(left / MINUTE)
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  const text = h === 0 ? `${m}m` : m === 0 ? `${h}h` : `${h}h ${m}m`
+  return { text, isCountdown: true }
+}
+
+// The plan part of the bar, in full and in a short form for narrow windows.
+function planText(r: Reading, now: number): { full: string; short: string } {
+  const five = resetLabel(r.fiveHourResets, now)
+  const week = resetLabel(r.weekResets, now)
+  const long = (l: ResetLabel | null) =>
+    l == null ? '' : l.isCountdown ? ` (resets in ${l.text})` : ` (resets ${l.text})`
+  const brief = (l: ResetLabel | null) => (l == null ? '' : ` ↻ ${l.text}`)
+  return {
+    full: `plan: ${r.fiveHour ?? 0}% of 5 hours${long(five)}, ${r.week ?? 0}% of week${long(week)}`,
+    short: `5h ${r.fiveHour ?? 0}%${brief(five)} · week ${r.week ?? 0}%${brief(week)}`,
+  }
+}
+
+// Reads the session's saved file the same way the Mac app does: typed prompts,
+// Claude's replies and how big the conversation was at each, the session's name
+// and its folder. A summary squeeze by Claude cannot restart the count. It
 // remembers how far it has read and only reads what was added since.
 // Bytes are turned into one character each, so offsets stay exact.
-let seen = { path: '', offset: 0, carry: '', count: 0 }
+type Seen = {
+  path: string
+  offset: number
+  carry: string
+  count: number
+  replies: number
+  first: number
+  last: number
+  ids: Set<string>
+  title: string
+  cwd: string
+}
+
+const nothingSeen = (path: string): Seen => ({
+  path,
+  offset: 0,
+  carry: '',
+  count: 0,
+  replies: 0,
+  first: 0,
+  last: 0,
+  ids: new Set(),
+  title: '',
+  cwd: '',
+})
+
+let seen = nothingSeen('')
 
 function isTypedPrompt(row: any): boolean {
   if (row?.type !== 'user' || row.isMeta === true) return false
@@ -98,13 +233,48 @@ function isTypedPrompt(row: any): boolean {
   return false
 }
 
+const WORTH_READING = ['"type":"user"', '"type": "user"', '"type":"assistant"', '"type": "assistant"', '"custom-title"']
+
+function takeRow(row: any): void {
+  if (typeof row?.cwd === 'string' && row.cwd) seen.cwd = row.cwd
+  if (row?.type === 'custom-title') {
+    if (typeof row.customTitle === 'string' && row.customTitle) seen.title = row.customTitle
+    return
+  }
+  if (isTypedPrompt(row)) {
+    seen.count += 1
+    return
+  }
+  const usage = row?.type === 'assistant' ? row.message?.usage : undefined
+  if (!usage) return
+  // Claude saves one reply as several rows. Count it once.
+  const id = row.message?.id
+  if (typeof id === 'string') {
+    if (seen.ids.has(id)) return
+    seen.ids.add(id)
+  }
+  const size =
+    (usage.input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0)
+  seen.replies += 1
+  if (seen.replies === 1) seen.first = size
+  seen.last = size
+}
+
 async function countPrompts($: any): Promise<number> {
   try {
     const { transcriptPath } = await $.session.info()
     if (!transcriptPath) return await $.session.turns()
+    // A brand new session has no saved file until the first prompt is sent.
+    // Nothing typed yet means 0, not Claude's own count, which starts at 1 there.
+    if (!(await $.fs.exists(transcriptPath))) {
+      seen = nothingSeen(transcriptPath)
+      return 0
+    }
     const { size } = await $.fs.stat(transcriptPath)
     if (seen.path !== transcriptPath || size < seen.offset) {
-      seen = { path: transcriptPath, offset: 0, carry: '', count: 0 }
+      seen = nothingSeen(transcriptPath)
     }
     while (seen.offset < size) {
       const length = Math.min(size - seen.offset, 3 * 1024 * 1024)
@@ -121,9 +291,9 @@ async function countPrompts($: any): Promise<number> {
       const lines = text.split('\n')
       seen.carry = lines.pop() ?? ''
       for (const line of lines) {
-        if (line.includes('"type":"user"') || line.includes('"type": "user"')) {
+        if (WORTH_READING.some(mark => line.includes(mark))) {
           try {
-            if (isTypedPrompt(JSON.parse(line))) seen.count += 1
+            takeRow(JSON.parse(line))
           } catch {
             // a line we cannot read is skipped, as in the Mac app
           }
@@ -138,40 +308,63 @@ async function countPrompts($: any): Promise<number> {
   }
 }
 
+// Reads the session again and saves what the bar shows. Automatic limits use the
+// Mac app's own sum. Otherwise the two numbers from settings are used.
+async function refresh($: any, own: Limits, isAutomatic: boolean): Promise<Reading> {
+  const prompts = await countPrompts($)
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  const now = await timeNow($)
+  const context: Context = usage.context
+  const window = context.breakdown?.rawMaxTokens ?? context.window ?? 400_000
+  const max = isAutomatic
+    ? autoLimits({ prompts, replies: seen.replies, first: seen.first, last: seen.last }, window)
+    : own
+  const fresh = toReading(prompts, fill(context), usage.cost?.usd, usage.rateLimits, now, max)
+  await update($, reading, () => fresh)
+  return fresh
+}
+
 export const register: Register = (on, options) => {
-  const maxPrompts = Number(options.maxPrompts ?? 40)
-  const maxPercent = Number(options.maxContextPercent ?? 60)
+  // Automatic uses the Mac app's own sum. "My own" uses the two numbers in settings.
+  const isAutomatic = options.limits !== 'my-own'
+  const own: Limits = {
+    prompts: Number(options.maxPrompts ?? 40),
+    percent: Number(options.maxContextPercent ?? 60),
+  }
   const colors = themeColors(options.theme)
+  const dotSize = DOT_SIZES[options.dotSize as keyof typeof DOT_SIZES] ?? DOT_SIZES.medium
+  // Moves the countdowns on once a minute while nothing is typed.
+  let tick: { cancel: () => void } | undefined
+  // The limit notice shows once each time a session reaches its limit.
+  let isTold = false
+
   on('session.start', async ($, e, next) => {
-    const prompts = await countPrompts($)
-    const usage = await $.session.usage({ breakdown: 'summary' })
-    await update($, reading, () =>
-      toReading(prompts, fill(usage.context), usage.cost?.usd, usage.rateLimits),
-    )
+    if (typeof e.cwd === 'string') folder = e.cwd
+    try {
+      tick?.cancel()
+      tick = $.clock.every(MINUTE, async () => {
+        const at = await timeNow($)
+        await update($, reading, r => ({ ...r, now: at }))
+      })
+    } catch {
+      // no timers here: the countdowns still update on every prompt
+    }
+    await refresh($, own, isAutomatic)
     return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
     const result = await next(e)
-    const prompts = await countPrompts($)
-    const usage = await $.session.usage({ breakdown: 'summary' })
-    await update($, reading, () =>
-      toReading(prompts, fill(usage.context), usage.cost?.usd, usage.rateLimits),
-    )
+    await refresh($, own, isAutomatic)
     return result
   })
 
   on('turn.complete', async ($, e, next) => {
-    const prompts = await countPrompts($)
-    const usage = await $.session.usage({ breakdown: 'summary' })
-    await update($, reading, () =>
-      toReading(prompts, fill(usage.context), usage.cost?.usd, usage.rateLimits),
-    )
-    const isPromptsDue = prompts === maxPrompts
-    const isFillDue = (fill(usage.context) ?? 0) >= maxPercent
-    if (isPromptsDue || isFillDue) {
-      $.ui.toast('Handoff limit reached. Time to hand off.')
-    }
+    const r = await refresh($, own, isAutomatic)
+    const isDue =
+      r.prompts >= (r.maxPrompts ?? own.prompts) || (r.percent ?? 0) >= (r.maxPercent ?? own.percent)
+    if (isDue && !isTold) $.ui.toast('Handoff limit reached. Time to hand off.')
+    isTold = isDue
     return next(e)
   })
 
@@ -179,40 +372,92 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey) return next(e)
     const r = await read($, reading)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const isDue = r.prompts >= maxPrompts || (r.percent ?? 0) >= maxPercent
+    // Anywhere the new session cannot be opened (the terminal, another system, no
+    // Claude app), fall back to asking for a note the person can paste.
+    const handOff = async () => {
+      if (e.surface === 'desktop') {
+        try {
+          const opened = await $.process.run(['open', freshSessionLink()])
+          if (opened.exitCode === 0) return
+        } catch {
+          // no `open` here: not a Mac
+        }
+      }
+      await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
+      $.ui.toast('Claude is writing a handoff note. Approve the new session if it asks.')
+    }
+    // A value saved by an older copy of the mod has no limits in it yet.
+    const maxPrompts = r.maxPrompts ?? own.prompts
+    const maxPercent = r.maxPercent ?? own.percent
+    // The same three stages and the same words as the Mac app's window.
+    const limits: Limits = { prompts: maxPrompts, percent: maxPercent }
+    const used = share(r.prompts, r.percent ?? 0, limits)
+    const isDue = used >= 1
+    const isFilling = !isDue && used >= 0.75
+    const title = isDue || isFilling ? headline(used) : ''
     const memory = r.percent == null ? '' : ` · ${r.percent}% memory`
+    // Beside a headline the count is shortened to "12 of 15" to leave room.
+    const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
+    const left = isFilling ? `${detail(r.prompts, r.percent ?? 0, limits)} · ` : ''
     // Plan users see how much of their plan is used. Dollars only show when
     // Claude reports no plan limits (pay-per-use), where they are a real cost.
     const hasPlan = r.fiveHour != null || r.week != null
-    const plan = hasPlan
-      ? ` · plan: ${r.fiveHour ?? 0}% of 5 hours, ${r.week ?? 0}% of week`
-      : r.usd == null
-        ? ''
-        : ` · $${r.usd.toFixed(2)}`
-    // Whichever is further along: prompt count or the session's memory.
+    const dollars = r.usd == null ? '' : `$${r.usd.toFixed(2)}`
+    const plans = hasPlan ? planText(r, r.now ?? (await timeNow($))) : { full: dollars, short: dollars }
+    // A thin upright line parts this session's numbers from the plan's.
+    const withPlan = (session: string, plan: string) => (plan ? `${session} │ ${plan}` : session)
+    // From the fullest row to the barest. The first that fits the room shows.
+    // Words go before dots, and the numbers themselves are never dropped.
+    const choices = [
+      { dots: DOTS, words: withPlan(`${left}${head}`, plans.full) },
+      { dots: DOTS, words: withPlan(`${left}${head}`, plans.short) },
+      { dots: DOTS, words: withPlan(head, plans.short) },
+      { dots: 1, words: withPlan(head, plans.short) },
+      { dots: 1, words: head },
+    ]
+    // Cells taken by the headline, the button and the gaps around them.
+    // The button is always there, as in the Mac app. Its words change at the limit.
+    const press = isDue ? 'Hand off now' : 'Hand off'
+    const taken = (title ? title.length + 3 : 0) + press.length + 5
+    const room = Number(e.props.bodyColumns)
+    const row = !(room > 0)
+      ? choices[0]
+      : (choices.find(c => c.dots + 1 + taken + c.words.length <= room) ?? choices[choices.length - 1])
+    // One dot alone shows whichever is further along: prompt count or memory.
     const worst = Math.max(
       progress(r.prompts, maxPrompts),
-      progress(r.percent ?? 0, maxPercent),
+      memoryProgress(r.percent ?? 0, maxPercent),
     )
+    // Ten dots fill the way the Mac app's menu bar does (MeterDots.swift): the
+    // first lights on the first prompt, all ten at the limit, each its own color.
+    const lit = used > 0 ? Math.max(1, Math.min(DOTS, Math.ceil(used * DOTS))) : 0
 
     return (
       <Box gap={1}>
-        <Text color={tone(worst, colors)}>●</Text>
-        <Text dimColor={!isDue} color={isDue ? ORANGE : undefined}>
-          {isDue
-            ? 'Time for a fresh session'
-            : `${r.prompts} of ${maxPrompts} prompts${memory}${plan}`}
-        </Text>
-        {isDue && (
-          <Button
-            key="handoff"
-            label="Hand off"
-            onPress={async () => {
-              await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
-              $.ui.toast('Approve the new session in the chat window.')
-            }}
-          />
+        {row.dots === 1 ? (
+          <Text size={dotSize} color={tone(worst, colors)}>●</Text>
+        ) : (
+          <Box>
+            {Array.from({ length: DOTS }, (_, k) =>
+              k < lit ? (
+                <Text key={`dot${k}`} size={dotSize} color={tone(k / (DOTS - 1), colors)}>
+                  ●
+                </Text>
+              ) : (
+                <Text key={`dot${k}`} size={dotSize} dimColor>
+                  ●
+                </Text>
+              ),
+            )}
+          </Box>
         )}
+        {title && (
+          <Text bold color={isDue ? ORANGE : undefined}>
+            {title}
+          </Text>
+        )}
+        <Text dimColor>{title ? `· ${row.words}` : row.words}</Text>
+        <Button key="handoff" label={press} onPress={handOff} />
       </Box>
     )
   })

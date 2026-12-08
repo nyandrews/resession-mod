@@ -2,11 +2,12 @@
 
 A one line meter above the box where you type in Claude Code.
 
-    ● 12 of 40 prompts · 35% memory · plan: 23% of 5 hours, 27% of week
+    ●●●●●●●●○○ 3 prompts left · 12 of 15 · 12% memory │ plan: 23% of 5 hours, 27% of week   Hand off
 
 - Shows how many prompts you have sent, how full the session is, and how much of your plan you have used.
-- The dot turns from green to red as the session fills up.
-- At your limit, a "Hand off" button appears. One click asks Claude to write a handoff note and start a fresh session.
+- Ten dots fill from green to red as the session goes. In a narrow window they shrink to one dot.
+- A "Hand off" button is always at the end of the line. At your limit it reads "Hand off now". One click starts a fresh session with a handoff note.
+- Works by itself. The ReSession.Ai Mac app is not needed.
 - Private. Claude hands the figures to the mod. The mod never goes online.
 
 Part of [ReSession.Ai](https://resession.ai).
@@ -23,8 +24,10 @@ Answer `y` to add the marketplace, then press Enter.
 
 ## Settings
 
-- **Prompt limit**: show the handoff button after this many prompts. Starts at 40.
-- **Context fill limit**: show the handoff button when the session is this full. Starts at 60%.
-- **Colors**: original, calm-dusk, color-blind-safe, quiet-mono, ocean, soft-pastel, forest-to-ember or neon-night.
+- **Limits**: automatic or my-own. Automatic is recommended. It picks the limits from how the session grows, the same way the Mac app does.
+- **My own prompt limit**: with my-own limits, the button reads "Hand off now" after this many prompts. Starts at 40.
+- **My own memory limit**: with my-own limits, the same when the session is this full. Starts at 60%.
+- **Colors**: original, color-blind-safe, quiet-mono or ocean, the same four as the Mac app.
+- **Dot size**: small, medium or large in the Claude app. The terminal has one size.
 
 ReSession is an independent project and is not made by or affiliated with Anthropic.
