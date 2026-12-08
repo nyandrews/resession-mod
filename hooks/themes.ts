@@ -12,3 +12,30 @@ export function themeColors(id: unknown): number[][] {
   const hexes = THEMES[String(id)] ?? THEMES.original
   return hexes.map(h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)))
 }
+
+// The Mac app leaves its color choice in this file, under the home folder
+// (MeterTheme.sharedFileName in the app). When it is there the app is in charge
+// and the mod shows the same five colors. Keep the name in step.
+export const SHARED_FILE = '.claude/projects/.resession-colors.json'
+
+// The five colors from that file, or null when it is missing or not as expected.
+export function sharedColors(text: unknown): number[][] | null {
+  try {
+    const colors = JSON.parse(String(text)).colors
+    if (!Array.isArray(colors) || colors.length !== 5) return null
+    if (!colors.every(c => typeof c === 'string' && /^[0-9a-fA-F]{6}$/.test(c))) return null
+    return colors.map((h: string) => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)))
+  } catch {
+    return null
+  }
+}
+
+// The dot size from that file: small, medium or large. Null when it is missing.
+export function sharedDotSize(text: unknown): 'small' | 'medium' | 'large' | null {
+  try {
+    const size = JSON.parse(String(text)).dotSize
+    return size === 'small' || size === 'medium' || size === 'large' ? size : null
+  } catch {
+    return null
+  }
+}

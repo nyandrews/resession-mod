@@ -1,6 +1,6 @@
 {
   "name": "resession",
-  "version": "2026.12.19",
+  "version": "2026.12.21",
   "description": "Shows how full the session is, with prompt count, memory and plan usage above the prompt box, and a hand off button for starting a fresh session.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -33,7 +33,7 @@
     "theme": {
       "type": "string",
       "title": "Colors",
-      "description": "Color theme, the same four as the Mac app.",
+      "description": "Color theme, the same four as the Mac app. If you use the Mac app, its color choice is used instead of this one.",
       "default": "original",
       "options": [
         "original",
@@ -45,7 +45,7 @@
     "dotSize": {
       "type": "string",
       "title": "Dot size",
-      "description": "How big the dots are in the Claude app: small, medium or large. The terminal has one size.",
+      "description": "How big the dots are in the Claude app: small, medium or large. The terminal has one size. If you use the Mac app, its dot size is used instead of this one.",
       "default": "medium",
       "options": [
         "small",

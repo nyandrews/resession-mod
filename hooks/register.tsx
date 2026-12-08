@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Reading } from '../types'
 import { autoLimits, detail, headline, nextHandoffName, share } from './limits'
 import type { Limits } from './limits'
-import { themeColors } from './themes'
+import { SHARED_FILE, sharedColors, sharedDotSize, themeColors } from './themes'
 
 const reading = atom(
   { plugin: 'resession', key: 'reading' } as const,
@@ -315,10 +315,31 @@ async function countPrompts($: any): Promise<number> {
   }
 }
 
+// The Mac app's colors, when it has left its choice on this Mac. The app is in
+// charge: these win over the mod's own Colors setting.
+let appColors: number[][] | null = null
+// The Mac app's dot size, the same way. It wins over the mod's own Dot size setting.
+let appDotSize: 'small' | 'medium' | 'large' | null = null
+
+async function readAppColors($: any): Promise<void> {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) return
+    const text = await $.fs.read(`${home}/${SHARED_FILE}`)
+    appColors = sharedColors(text)
+    appDotSize = sharedDotSize(text)
+  } catch {
+    // no Mac app here, or its file cannot be read: the mod's own setting is used
+    appColors = null
+    appDotSize = null
+  }
+}
+
 // Reads the session again and saves what the bar shows. Automatic limits use the
 // Mac app's own sum. Otherwise the two numbers from settings are used.
 async function refresh($: any, own: Limits, isAutomatic: boolean): Promise<Reading> {
   const prompts = await countPrompts($)
+  await readAppColors($)
   const usage = await $.session.usage({ breakdown: 'summary' })
   const now = await timeNow($)
   const context: Context = usage.context
@@ -338,8 +359,8 @@ export const register: Register = (on, options) => {
     prompts: Number(options.maxPrompts ?? 40),
     percent: Number(options.maxContextPercent ?? 60),
   }
-  const colors = themeColors(options.theme)
-  const dotSize = DOT_SIZES[options.dotSize as keyof typeof DOT_SIZES] ?? DOT_SIZES.medium
+  const ownColors = themeColors(options.theme)
+  const ownDotSize = DOT_SIZES[options.dotSize as keyof typeof DOT_SIZES] ?? DOT_SIZES.medium
   // Moves the countdowns on once a minute while nothing is typed.
   let tick: { cancel: () => void } | undefined
   // The limit notice shows once each time a session reaches its limit.
@@ -351,6 +372,8 @@ export const register: Register = (on, options) => {
       tick?.cancel()
       tick = $.clock.every(MINUTE, async () => {
         const at = await timeNow($)
+        // A new color choice in the Mac app shows here within a minute.
+        await readAppColors($)
         await update($, reading, r => ({ ...r, now: at }))
       })
     } catch {
@@ -378,6 +401,8 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const r = await read($, reading)
+    const colors = appColors ?? ownColors
+    const dotSize = appDotSize ? DOT_SIZES[appDotSize] : ownDotSize
     const { Box, Button, Text } = $.ui.resolve(e)
     // Anywhere the new session cannot be opened (the terminal, another system, no
     // Claude app), fall back to asking for a note the person can paste.

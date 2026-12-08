@@ -27,7 +27,7 @@ Answer `y` to add the marketplace, then press Enter.
 - **Limits**: automatic or my-own. Automatic is recommended. It picks the limits from how the session grows, the same way the Mac app does.
 - **My own prompt limit**: with my-own limits, the button reads "Hand off now" after this many prompts. Starts at 40.
 - **My own memory limit**: with my-own limits, the same when the session is this full. Starts at 60%.
-- **Colors**: original, color-blind-safe, quiet-mono or ocean, the same four as the Mac app.
-- **Dot size**: small, medium or large in the Claude app. The terminal has one size.
+- **Colors**: original, color-blind-safe, quiet-mono or ocean, the same four as the Mac app. If you use the Mac app, its color choice is used instead.
+- **Dot size**: small, medium or large in the Claude app. The terminal has one size. If you use the Mac app, its dot size is used instead.
 
 ReSession is an independent project and is not made by or affiliated with Anthropic.

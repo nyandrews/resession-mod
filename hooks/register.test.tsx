@@ -645,3 +645,75 @@ for (const [choice, size] of [
     await ui.unmount()
   })
 }
+
+// The Mac app is in charge of the colors. It leaves its choice in a small file.
+function stubAppColors(on: any, text: string) {
+  on('env.get', () => ({ value: '/Users/someone' }))
+  on('fs.read', (_: any, e: any) => {
+    if (e.path !== '/Users/someone/.claude/projects/.resession-colors.json') throw new Error('no such file')
+    return { value: text as any }
+  })
+}
+
+const OCEAN_DARK = '{"theme":"ocean","colors":["4FDDD0","5DB3EA","6E92E8","8B7DE0","B866E0"]}'
+
+test('the Mac app\'s color choice wins over the mod\'s own', { options: { theme: 'original', limits: 'my-own' } }, async ($, on) => {
+  stub(on, 40, 10, 0)
+  stubAppColors(on, OCEAN_DARK)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const colors = await dotColors(ui)
+  expect(colors[0]).toBe('#4fddd0')
+  expect(colors[9]).toBe('#b866e0')
+  await ui.unmount()
+})
+
+test('a color file that makes no sense is ignored', { options: { theme: 'ocean', limits: 'my-own' } }, async ($, on) => {
+  stub(on, 40, 10, 0)
+  stubAppColors(on, '{"theme":"ocean","colors":["nope"]}')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const colors = await dotColors(ui)
+  expect(colors[0]).toBe('#2ec4b6')
+  expect(colors[9]).toBe('#8b2fb8')
+  await ui.unmount()
+})
+
+test('with no Mac app the mod keeps its own colors', { options: { theme: 'ocean', limits: 'my-own' } }, async ($, on) => {
+  stub(on, 40, 10, 0)
+  on('env.get', () => ({ value: '/Users/someone' }))
+  on('fs.read', () => {
+    throw new Error('no such file')
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const colors = await dotColors(ui)
+  expect(colors[0]).toBe('#2ec4b6')
+  await ui.unmount()
+})
+
+test('the Mac app\'s dot size wins over the mod\'s own', { options: { dotSize: 'small', limits: 'my-own' } }, async ($, on) => {
+  stub(on, 40, 10, 0)
+  stubAppColors(on, '{"theme":"original","colors":["4B9F4A","A5CA18","F2CD37","FE8A18","C91A09"],"dotSize":"large"}')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
+  expect(dots.length).toBe(10)
+  expect(dots.every(d => (d?.props?.size ?? d?.size) === 'body')).toBe(true)
+  await ui.unmount()
+})
+
+test('an older note with no dot size leaves the mod\'s own size', { options: { dotSize: 'small', limits: 'my-own' } }, async ($, on) => {
+  stub(on, 40, 10, 0)
+  stubAppColors(on, OCEAN_DARK)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
+  expect(dots.every(d => (d?.props?.size ?? d?.size) === 'caption')).toBe(true)
+  await ui.unmount()
+})
