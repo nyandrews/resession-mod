@@ -67,9 +67,11 @@ const ORANGE = '#fe8a18'
 const DOTS = 10
 // Dots not yet reached are drawn pale, so the lit ones stand out. A fixed light grey,
 // since Claude's own 'subtle' came out too dark to see on a dark window.
-const UNLIT = '#b4b4b4'
+const UNLIT = '#cccccc'
 // The three dot sizes, as in the Mac app. The terminal has one size and ignores it.
-const DOT_SIZES = { small: 'footnote', medium: 'body', large: 'heading' } as const
+// Each is one step below the words beside it or smaller, since the app's dots are
+// small next to its text (5, 7 and 9 points).
+const DOT_SIZES = { small: 'caption', medium: 'footnote', large: 'body' } as const
 
 // 0 at the first prompt, 1 at the limit.
 function progress(count: number, limit: number): number {
@@ -469,7 +471,8 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {title && (
-          <Text bold color={isDue ? ORANGE : undefined}>
+          // Same weight and grey as the words beside it. Only at the limit does it turn orange.
+          <Text dimColor={!isDue} color={isDue ? ORANGE : undefined}>
             {title}
           </Text>
         )}

@@ -524,9 +524,9 @@ test('with room there are ten dots, and 3 of 15 prompts lights two', async ($, o
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
   expect(colors.length).toBe(10)
-  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(2)
+  expect(colors.filter(c => c !== '#cccccc').length).toBe(2)
   // The eight not yet reached are pale, not dark.
-  expect(colors.filter(c => c === '#b4b4b4').length).toBe(8)
+  expect(colors.filter(c => c === '#cccccc').length).toBe(8)
   expect(colors[0]).toBe('#4b9f4a')
   await ui.unmount()
 })
@@ -538,7 +538,7 @@ test('nothing typed yet lights no dots', async ($, on) => {
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
   expect(colors.length).toBe(10)
-  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(0)
+  expect(colors.filter(c => c !== '#cccccc').length).toBe(0)
   await ui.unmount()
 })
 
@@ -548,7 +548,7 @@ test('at the limit all ten dots are lit, green to red', async ($, on) => {
 
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
-  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(10)
+  expect(colors.filter(c => c !== '#cccccc').length).toBe(10)
   expect(colors[0]).toBe('#4b9f4a')
   expect(colors[9]).toBe('#c91a09')
   await ui.unmount()
@@ -630,9 +630,9 @@ test('Hand off works before the limit too', async ($, on) => {
 })
 
 for (const [choice, size] of [
-  ['small', 'footnote'],
-  ['medium', 'body'],
-  ['large', 'heading'],
+  ['small', 'caption'],
+  ['medium', 'footnote'],
+  ['large', 'body'],
 ] as const) {
   test(`${choice} dots are drawn at the ${size} size`, { options: { dotSize: choice } }, async ($, on) => {
     stubAuto(on, 3, 12)
