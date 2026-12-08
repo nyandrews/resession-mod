@@ -2,7 +2,7 @@
 
 A one line meter above the box where you type in Claude Code.
 
-    ●●●●●●●●○○ 3 prompts left · 12 of 15 · 12% memory │ plan: 23% of 5 hours, 27% of week   Hand off
+    ●●●●●●●●○○ 3 prompts left · 12 of 15 · 27% of limit │ plan: 23% of 5 hours, 27% of week   Hand off
 
 - Shows how many prompts you have sent, how full the session is, and how much of your plan you have used.
 - Ten dots fill from green to red as the session goes. In a narrow window they shrink to one dot.

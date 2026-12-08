@@ -36,7 +36,7 @@ test('at 3 prompts the band shows the count and a plain Hand off button', OWN, a
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
   expect(line).toContain('3 of 40 prompts')
-  expect(line).toContain('12% memory')
+  expect(line).toContain('20% of limit')
   expect(line).toContain('plan: 23.5% of 5 hours, 8% of week')
   // A plan user never sees a dollar figure.
   expect(line).not.toContain('$')
@@ -170,7 +170,7 @@ test('memory is measured against the size Claude shows in /context', OWN, async 
 
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
-  expect(line).toContain('41% memory')
+  expect(line).toContain('68% of limit')
   await ui.unmount()
 })
 
@@ -232,7 +232,7 @@ function limitsWithResets(fiveHourLeft: number, weekLeft: number) {
 }
 
 const WIDE = { ...BAND, props: { hasSurvey: false, bodyColumns: 140 } } as const
-const NARROW = { ...BAND, props: { hasSurvey: false, bodyColumns: 84 } } as const
+const NARROW = { ...BAND, props: { hasSurvey: false, bodyColumns: 90 } } as const
 
 test('with room, each plan limit says when it resets', OWN, async ($, on) => {
   mock.clock(on, { now: NOW })
@@ -254,14 +254,38 @@ test('when the full line would not fit, the short form shows', OWN, async ($, on
   stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, weekLeft))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  // The word "prompts" goes so that all ten dots can stay.
   const ui = await $.ui.mount(NARROW)
-  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
-  expect(line).toContain('12 of 40 · 21% memory')
-  expect(line).not.toContain('prompts')
+  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
+  expect(line).toContain('12 of 40 prompts · 35% of limit')
   expect((await dotColors(ui)).length).toBe(10)
   expect(line).toContain(`5h 40% ↻ 2h 10m · week 18% ↻ ${dayName(NOW + weekLeft)}`)
   expect(line).not.toContain('plan:')
+  await ui.unmount()
+})
+
+test('at the Claude app\'s width the reset times go, and the memory share and ten dots stay', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 80 } })
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
+    '12 of 40 · 35% of limit │ 5h 40% · week 18%',
+  )
+  expect((await dotColors(ui)).length).toBe(10)
+  await ui.unmount()
+})
+
+test('tighter still, the memory share and the ten dots both stay', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 68 } })
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
+    '12 of 40 · 35% of limit │ 5h 40% · week 18%',
+  )
+  expect((await dotColors(ui)).length).toBe(10)
   await ui.unmount()
 })
 
@@ -448,8 +472,8 @@ test('from three quarters of the way it says Getting full and how many prompts a
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /Getting/ }))?.text).toBe('Getting full')
-  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
-  expect(line).toContain('3 prompts left · 12 of 15 · 12% memory │ plan: 23.5% of 5 hours')
+  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
+  expect(line).toContain('3 prompts left · 12 of 15 · 27% of limit │ plan: 23.5% of 5 hours')
   expect(line).toContain('plan: 23.5% of 5 hours')
   expect(await buttonWords(ui)).toBe('Hand off')
   await ui.unmount()
@@ -460,7 +484,7 @@ test('when memory is the closer limit, Getting full speaks of memory', async ($,
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(ROOMY)
-  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 40% memory')
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 89% of limit')
   await ui.unmount()
 })
 
@@ -470,7 +494,7 @@ test('at the limit it says Time to hand off and the numbers stay', async ($, on)
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
-  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toContain('15 of 15 · 38% memory │ plan:')
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toContain('15 of 15 · 84% of limit │ plan:')
   expect(await buttonWords(ui)).toBe('Hand off now')
   await ui.unmount()
 })
@@ -480,8 +504,8 @@ test('in a narrow window the extra words go and the numbers stay', async ($, on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 60 } })
-  const line = (await ui.find({ type: 'Text', text: /memory/ }))?.text
-  expect(line).toContain('12 of 15 · 12% memory')
+  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
+  expect(line).toContain('12 of 15 · 27% of limit')
   expect(line).not.toContain('left')
   expect(line).not.toContain('plan:')
   await ui.unmount()
@@ -500,7 +524,9 @@ test('with room there are ten dots, and 3 of 15 prompts lights two', async ($, o
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
   expect(colors.length).toBe(10)
-  expect(colors.filter(c => c != null).length).toBe(2)
+  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(2)
+  // The eight not yet reached are pale, not dark.
+  expect(colors.filter(c => c === '#b4b4b4').length).toBe(8)
   expect(colors[0]).toBe('#4b9f4a')
   await ui.unmount()
 })
@@ -512,7 +538,7 @@ test('nothing typed yet lights no dots', async ($, on) => {
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
   expect(colors.length).toBe(10)
-  expect(colors.filter(c => c != null).length).toBe(0)
+  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(0)
   await ui.unmount()
 })
 
@@ -522,7 +548,7 @@ test('at the limit all ten dots are lit, green to red', async ($, on) => {
 
   const ui = await $.ui.mount(ROOMY)
   const colors = await dotColors(ui)
-  expect(colors.filter(c => c != null).length).toBe(10)
+  expect(colors.filter(c => c !== '#b4b4b4').length).toBe(10)
   expect(colors[0]).toBe('#4b9f4a')
   expect(colors[9]).toBe('#c91a09')
   await ui.unmount()
@@ -545,7 +571,7 @@ test('an upright line parts the session numbers from the plan numbers', async ($
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
-    '3 of 15 prompts · 12% memory │ plan: 23.5% of 5 hours, 8% of week',
+    '3 of 15 prompts · 27% of limit │ plan: 23.5% of 5 hours, 8% of week',
   )
   await ui.unmount()
 })
@@ -556,8 +582,8 @@ test('a narrow window drops to one dot before it drops any numbers', async ($, o
 
   const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 64 } })
   expect((await dotColors(ui)).length).toBe(1)
-  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
-    '3 of 15 prompts · 12% memory │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
+    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })
@@ -566,10 +592,10 @@ test('the word "prompts" goes before the ten dots do', async ($, on) => {
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 66 } })
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 67 } })
   expect((await dotColors(ui)).length).toBe(10)
-  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe(
-    '3 of 15 · 12% memory │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
+    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })
@@ -580,8 +606,8 @@ test('with one dot, the word "prompts" goes before the plan numbers do', async (
 
   const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 58 } })
   expect((await dotColors(ui)).length).toBe(1)
-  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe(
-    '3 of 15 · 12% memory │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
+    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })

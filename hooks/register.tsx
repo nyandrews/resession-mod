@@ -65,6 +65,9 @@ const AT = [0, 9 / 39, 19 / 39, 29 / 39, 1]
 const ORANGE = '#fe8a18'
 // How many dots the row shows when there is room, as in the Mac app's menu bar.
 const DOTS = 10
+// Dots not yet reached are drawn pale, so the lit ones stand out. A fixed light grey,
+// since Claude's own 'subtle' came out too dark to see on a dark window.
+const UNLIT = '#b4b4b4'
 // The three dot sizes, as in the Mac app. The terminal has one size and ignores it.
 const DOT_SIZES = { small: 'footnote', medium: 'body', large: 'heading' } as const
 
@@ -173,8 +176,9 @@ function resetLabel(resetsAt: string | null | undefined, now: number): ResetLabe
   return { text, isCountdown: true }
 }
 
-// The plan part of the bar, in full and in a short form for narrow windows.
-function planText(r: Reading, now: number): { full: string; short: string } {
+// The plan part of the bar: in full, in a short form for narrow windows, and
+// barest of all with the reset times left off.
+function planText(r: Reading, now: number): { full: string; short: string; bare: string } {
   const five = resetLabel(r.fiveHourResets, now)
   const week = resetLabel(r.weekResets, now)
   const long = (l: ResetLabel | null) =>
@@ -183,6 +187,7 @@ function planText(r: Reading, now: number): { full: string; short: string } {
   return {
     full: `plan: ${r.fiveHour ?? 0}% of 5 hours${long(five)}, ${r.week ?? 0}% of week${long(week)}`,
     short: `5h ${r.fiveHour ?? 0}%${brief(five)} · week ${r.week ?? 0}%${brief(week)}`,
+    bare: `5h ${r.fiveHour ?? 0}% · week ${r.week ?? 0}%`,
   }
 }
 
@@ -395,7 +400,10 @@ export const register: Register = (on, options) => {
     const isDue = used >= 1
     const isFilling = !isDue && used >= 0.75
     const title = isDue || isFilling ? headline(used) : ''
-    const memory = r.percent == null ? '' : ` · ${r.percent}% memory`
+    // Memory is written as a share of its limit, "54% of limit", the same words and
+    // the same rounding as the Mac app's menu bar (MeterDots.swift).
+    const memoryShare = Math.round(((r.percent ?? 0) / Math.max(1, maxPercent)) * 100)
+    const memory = r.percent == null ? '' : ` · ${memoryShare}% of limit`
     // Beside a headline the count is shortened to "12 of 15" to leave room.
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
     // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
@@ -405,18 +413,23 @@ export const register: Register = (on, options) => {
     // Claude reports no plan limits (pay-per-use), where they are a real cost.
     const hasPlan = r.fiveHour != null || r.week != null
     const dollars = r.usd == null ? '' : `$${r.usd.toFixed(2)}`
-    const plans = hasPlan ? planText(r, r.now ?? (await timeNow($))) : { full: dollars, short: dollars }
+    const plans = hasPlan
+      ? planText(r, r.now ?? (await timeNow($)))
+      : { full: dollars, short: dollars, bare: dollars }
     // A thin upright line parts this session's numbers from the plan's.
     const withPlan = (session: string, plan: string) => (plan ? `${session} │ ${plan}` : session)
     // From the fullest row to the barest. The first that fits the room shows.
-    // Words go before dots, and the session's numbers are never dropped.
+    // Words go before dots, and the session's numbers are never dropped. The reset
+    // times go first.
     const choices = [
       { dots: DOTS, words: withPlan(`${left}${head}`, plans.full) },
       { dots: DOTS, words: withPlan(`${left}${head}`, plans.short) },
       { dots: DOTS, words: withPlan(head, plans.short) },
       { dots: DOTS, words: withPlan(bare, plans.short) },
+      { dots: DOTS, words: withPlan(bare, plans.bare) },
       { dots: 1, words: withPlan(head, plans.short) },
       { dots: 1, words: withPlan(bare, plans.short) },
+      { dots: 1, words: withPlan(bare, plans.bare) },
       { dots: 1, words: head },
     ]
     // Cells taken by the headline, the button and the gaps around them.
@@ -448,7 +461,7 @@ export const register: Register = (on, options) => {
                   ●
                 </Text>
               ) : (
-                <Text key={`dot${k}`} size={dotSize} dimColor>
+                <Text key={`dot${k}`} size={dotSize} color={UNLIT}>
                   ●
                 </Text>
               ),
