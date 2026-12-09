@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { autoLimits } from './limits'
 
 const BAND = {
   plugin: 'resession',
@@ -461,17 +462,17 @@ test('with plenty of room there is no headline', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(ROOMY)
-  expect(await ui.find({ type: 'Text', text: /Getting full|hand off/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Filling up|hand off/ })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('11 of 15 prompts')
   await ui.unmount()
 })
 
-test('from three quarters of the way it says Getting full and how many prompts are left', async ($, on) => {
+test('from three quarters of the way it says Filling up and how many prompts are left', async ($, on) => {
   stubAuto(on, 12, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(ROOMY)
-  expect((await ui.find({ type: 'Text', text: /Getting/ }))?.text).toBe('Getting full')
+  expect((await ui.find({ type: 'Text', text: /Filling/ }))?.text).toBe('Filling up')
   const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
   expect(line).toContain('3 prompts left · 12 of 15 · 27% of limit │ plan: 23.5% of 5 hours')
   expect(line).toContain('plan: 23.5% of 5 hours')
@@ -479,7 +480,7 @@ test('from three quarters of the way it says Getting full and how many prompts a
   await ui.unmount()
 })
 
-test('when memory is the closer limit, Getting full speaks of memory', async ($, on) => {
+test('when memory is the closer limit, Filling up speaks of memory', async ($, on) => {
   stubAuto(on, 4, 40)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -734,4 +735,130 @@ test('a new choice in the Mac app shows within seconds, with nothing typed', { o
   const dots: any[] = await ui.findAll({ type: 'Text', text: /^●$/ })
   expect(dots.every(d => (d?.props?.size ?? d?.size) === 'body')).toBe(true)
   await ui.unmount()
+})
+
+// Lines Claude or the app wrote into the chat are not prompts (SessionReader.machineStarts).
+test('only what you typed counts as a prompt', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  const typed = (content: any, extra: object = {}) => ({ type: 'user', message: { content }, ...extra })
+  const rows = [
+    typed('a real prompt'),
+    typed('This session is being continued from an earlier one', { isCompactSummary: true }),
+    typed('[Request interrupted by user]'),
+    typed('<local-command-stdout>Set model</local-command-stdout>'),
+    typed('<bash-input>ls</bash-input>'),
+    typed('<system-reminder>note</system-reminder>'),
+    typed([{ type: 'text', text: '<ci-monitor-event>checks failed</ci-monitor-event>' }]),
+    typed('<system-reminder>note</system-reminder>\nplease fix it'),
+    typed("<pasted_content id='1'>Pick up where I left off</pasted_content>"),
+    typed([{ type: 'text', text: 'another real prompt' }]),
+  ]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('4 of 40 prompts')
+  await ui.unmount()
+})
+
+test('a folder name with accents goes into Hand off unharmed', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  const rows = [
+    { type: 'custom-title', customTitle: 'Café plan' },
+    { type: 'user', cwd: '/Users/me/Café Müller/日本', message: { content: 'go' } },
+  ]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  const ran: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'handoff' })
+  const [link, inFolder] = ran[0][1].split('&folder=')
+  expect(decodeURIComponent(inFolder)).toBe('/Users/me/Café Müller/日本')
+  expect(decodeURIComponent(link)).toContain('Rename this session to "Café plan (1)"')
+  await ui.unmount()
+})
+
+// After an hour with no reply Claude re-reads the whole session at full price (Glance.pauseNote).
+const replyRow = (id: string, size: number, at: number) => ({
+  type: 'assistant',
+  timestamp: iso(at),
+  message: { id, usage: { input_tokens: size, output_tokens: 1 } },
+})
+
+test('a long pause in a large session says a fresh start costs less', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  mock.clock(on, { now: NOW })
+  const rows = [{ type: 'user', message: { content: 'go' } }, replyRow('a', 150_000, NOW - 2 * HOUR)]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect(await ui.find({ type: 'Text', text: /Long pause/ })).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /of 40/ }))?.text).toContain('a fresh start costs less')
+  await ui.unmount()
+})
+
+test('a short pause, or a small session, says nothing extra', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  mock.clock(on, { now: NOW })
+  const rows = [
+    { type: 'user', message: { content: 'go' } },
+    replyRow('a', 150_000, NOW - 3 * HOUR),
+    replyRow('b', 60_000, NOW - 2 * HOUR),
+    { type: 'user', message: { content: 'again' } },
+  ]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect(await ui.find({ type: 'Text', text: /Long pause/ })).toBeFalsy()
+  expect((await ui.find({ type: 'Text', text: /of 40/ }))?.text).not.toContain('fresh start')
+  await ui.unmount()
+})
+
+test('from 45 minutes a plan user is told to hand off while it is cheap', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  mock.clock(on, { now: NOW })
+  const rows = [{ type: 'user', message: { content: 'go' } }, replyRow('a', 150_000, NOW - 50 * MIN)]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /of 40/ }))?.text).toContain('hand off within 10 min while it is cheap')
+  await ui.unmount()
+})
+
+test('pay-per-use gets no early warning, since its cheap time is five minutes', OWN, async ($, on) => {
+  on('session.turns', () => ({ value: 99 }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000, percent: 10 }, cost: { usd: 1.5 } },
+  }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  mock.clock(on, { now: NOW })
+  const rows = [{ type: 'user', message: { content: 'go' } }, replyRow('a', 150_000, NOW - 50 * MIN)]
+  stubFile(on, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect(await ui.find({ type: 'Text', text: /Long pause/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('growth leaves out the drop when Claude tidies a session', () => {
+  const steady = autoLimits({ prompts: 10, replies: 101, first: 80_000, last: 480_000 }, 400_000)
+  const tidied = autoLimits({ prompts: 10, replies: 101, first: 80_000, last: 90_000, grown: 400_000 }, 400_000)
+  expect(tidied).toEqual(steady)
+})
+
+test("Automatic starts from the person's own typical session when the Mac app knows it", () => {
+  const fresh = { prompts: 0, replies: 0, first: 0, last: 0 }
+  const builtIn = autoLimits(fresh, 400_000)
+  expect(autoLimits(fresh, 400_000, null)).toEqual(builtIn)
+  expect(autoLimits(fresh, 400_000, { start: 50_000, growth: 2_000, perPrompt: 5 })).toEqual({ prompts: 15, percent: 50 })
+  expect(builtIn).toEqual({ prompts: 15, percent: 45 })
 })

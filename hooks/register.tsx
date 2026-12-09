@@ -2,9 +2,9 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Reading } from '../types'
-import { autoLimits, detail, headline, nextHandoffName, share } from './limits'
+import { autoLimits, detail, headline, nextHandoffName, pause, share } from './limits'
 import type { Limits } from './limits'
-import { SHARED_FILE, sharedColors, sharedDotSize, themeColors } from './themes'
+import { SHARED_FILE, sharedColors, sharedDotSize, sharedTypical, themeColors, type Typical } from './themes'
 
 const reading = atom(
   { plugin: 'resession', key: 'reading' } as const,
@@ -208,6 +208,10 @@ type Seen = {
   replies: number
   first: number
   last: number
+  grown: number
+  // When Claude last replied, and whether it has tidied the session since.
+  lastAt: number
+  tidied: boolean
   ids: Set<string>
   title: string
   cwd: string
@@ -221,6 +225,9 @@ const nothingSeen = (path: string): Seen => ({
   replies: 0,
   first: 0,
   last: 0,
+  grown: 0,
+  lastAt: 0,
+  tidied: false,
   ids: new Set(),
   title: '',
   cwd: '',
@@ -228,18 +235,59 @@ const nothingSeen = (path: string): Seen => ({
 
 let seen = nothingSeen('')
 
+// How text starts when Claude or the app wrote it into the chat, not you: background
+// task notes, reminders, wake-ups, the output of commands, and "interrupted" markers.
+// Same list as the Mac app (SessionReader.machineStarts). Keep them in step.
+const MACHINE_STARTS = [
+  '<task-notification',
+  '<system-reminder',
+  '<ci-monitor-event',
+  '<side-sessions-event',
+  '<wake',
+  '<relay',
+  '<bash-input',
+  '<bash-stdout',
+  '<bash-stderr',
+  '<local-command-stdout',
+  '<local-command-stderr',
+  '[Request interrupted',
+  '[shell reconnected',
+  'Caveat:',
+]
+
+function isMachineText(text: unknown): boolean {
+  let rest = String(text ?? '').trimStart()
+  // A reminder can sit in front of what you typed. Look at what comes after it.
+  while (rest.startsWith('<system-reminder>')) {
+    const close = rest.indexOf('</system-reminder>')
+    if (close < 0) break
+    rest = rest.slice(close + '</system-reminder>'.length).trimStart()
+  }
+  if (!rest) return true
+  return MACHINE_STARTS.some(start => rest.startsWith(start))
+}
+
 function isTypedPrompt(row: any): boolean {
   if (row?.type !== 'user' || row.isMeta === true) return false
+  // The summary Claude writes when it tidies a long session is not something you typed.
+  if (row.isCompactSummary === true) return false
   const content = row.message?.content
-  if (typeof content === 'string') {
-    return !content.startsWith('<task-notification') && !content.startsWith('Caveat:')
-  }
+  if (typeof content === 'string') return !isMachineText(content)
   if (Array.isArray(content)) {
-    const hasToolResult = content.some((b: any) => b?.type === 'tool_result')
-    const hasText = content.some((b: any) => b?.type === 'text')
-    return hasText && !hasToolResult
+    if (content.some((b: any) => b?.type === 'tool_result')) return false
+    return content.some((b: any) => b?.type === 'text' && !isMachineText(b.text))
   }
   return false
+}
+
+// The file is read as plain bytes, one per character. This turns a line back into
+// proper text, so names with accents or non-English letters come out right.
+function asText(line: string): string {
+  try {
+    return decodeURIComponent(escape(line))
+  } catch {
+    return line
+  }
 }
 
 const WORTH_READING = ['"type":"user"', '"type": "user"', '"type":"assistant"', '"type": "assistant"', '"custom-title"']
@@ -248,6 +296,10 @@ function takeRow(row: any): void {
   if (typeof row?.cwd === 'string' && row.cwd) seen.cwd = row.cwd
   if (row?.type === 'custom-title') {
     if (typeof row.customTitle === 'string' && row.customTitle) seen.title = row.customTitle
+    return
+  }
+  if (row?.type === 'user' && row.isCompactSummary === true) {
+    seen.tidied = true
     return
   }
   if (isTypedPrompt(row)) {
@@ -268,6 +320,10 @@ function takeRow(row: any): void {
     (usage.cache_read_input_tokens ?? 0)
   seen.replies += 1
   if (seen.replies === 1) seen.first = size
+  else if (size > seen.last) seen.grown += size - seen.last
+  const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : NaN
+  if (!Number.isNaN(at)) seen.lastAt = at
+  seen.tidied = false
   seen.last = size
 }
 
@@ -302,7 +358,7 @@ async function countPrompts($: any): Promise<number> {
       for (const line of lines) {
         if (WORTH_READING.some(mark => line.includes(mark))) {
           try {
-            takeRow(JSON.parse(line))
+            takeRow(JSON.parse(asText(line)))
           } catch {
             // a line we cannot read is skipped, as in the Mac app
           }
@@ -323,6 +379,9 @@ let appColors: number[][] | null = null
 // The Mac app's dot size, the same way. It wins over the mod's own Dot size setting.
 let appDotSize: 'small' | 'medium' | 'large' | null = null
 
+// The person's own typical session, from the Mac app. Automatic starts from it.
+let appTypical: Typical | null = null
+
 // What the app's file said the last time it was read, to tell when it changes.
 let appNote = ''
 
@@ -339,6 +398,7 @@ async function readAppColors($: any): Promise<boolean> {
   appNote = note
   appColors = sharedColors(note)
   appDotSize = sharedDotSize(note)
+  appTypical = sharedTypical(note)
   return true
 }
 
@@ -352,7 +412,11 @@ async function refresh($: any, own: Limits, isAutomatic: boolean): Promise<Readi
   const context: Context = usage.context
   const window = context.breakdown?.rawMaxTokens ?? context.window ?? 400_000
   const max = isAutomatic
-    ? autoLimits({ prompts, replies: seen.replies, first: seen.first, last: seen.last }, window)
+    ? autoLimits(
+        { prompts, replies: seen.replies, first: seen.first, last: seen.last, grown: seen.grown },
+        window,
+        appTypical,
+      )
     : own
   const fresh = toReading(prompts, fill(context), usage.cost?.usd, usage.rateLimits, now, max)
   await update($, reading, () => fresh)
@@ -441,7 +505,12 @@ export const register: Register = (on, options) => {
     const used = share(r.prompts, r.percent ?? 0, limits)
     const isDue = used >= 1
     const isFilling = !isDue && used >= 0.75
-    const title = isDue || isFilling ? headline(used) : ''
+    // After a long pause in a large session, say so in place of "Filling up".
+    const at = r.now ?? (await timeNow($))
+    const hasPlan = r.fiveHour != null || r.week != null
+    const paused =
+      !isDue && seen.lastAt > 0 ? pause(at - seen.lastAt, seen.last, seen.tidied, hasPlan) : undefined
+    const title = paused ? 'Long pause' : isDue || isFilling ? headline(used) : ''
     // Memory is written as a share of its limit, "54% of limit", the same words and
     // the same rounding as the Mac app's menu bar (MeterDots.swift).
     const memoryShare = Math.round(((r.percent ?? 0) / Math.max(1, maxPercent)) * 100)
@@ -450,10 +519,15 @@ export const register: Register = (on, options) => {
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
     // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
     const bare = `${r.prompts} of ${maxPrompts}${memory}`
-    const left = isFilling ? `${detail(r.prompts, r.percent ?? 0, limits)} · ` : ''
+    const left = paused
+      ? paused.stage === 'soon'
+        ? `hand off within ${paused.minutes} min while it is cheap · `
+        : 'a fresh start costs less · '
+      : isFilling
+        ? `${detail(r.prompts, r.percent ?? 0, limits)} · `
+        : ''
     // Plan users see how much of their plan is used. Dollars only show when
     // Claude reports no plan limits (pay-per-use), where they are a real cost.
-    const hasPlan = r.fiveHour != null || r.week != null
     const dollars = r.usd == null ? '' : `$${r.usd.toFixed(2)}`
     const plans = hasPlan
       ? planText(r, r.now ?? (await timeNow($)))

@@ -8,6 +8,9 @@ export type Growth = {
   replies: number
   first: number
   last: number
+  // Everything the conversation grew by, reply to reply, leaving out the drops
+  // when Claude tidies a long session.
+  grown?: number
 }
 
 export type Limits = { prompts: number; percent: number }
@@ -23,15 +26,24 @@ const clamp = (v: number, low: number, high: number) => Math.min(Math.max(v, low
 const round5 = (v: number) => Math.round(v / 5) * 5
 
 // Typical values until the session has 5 prompts and 20 replies to measure.
-export function autoLimits(g: Growth, window: number): Limits {
+// `own` is the person's own typical session from the Mac app, used in place of the
+// built-in values until this session can be measured.
+export function autoLimits(
+  g: Growth,
+  window: number,
+  own?: { start: number; growth: number; perPrompt: number } | null,
+): Limits {
   const measured = g.prompts >= 5 && g.replies >= 20
-  const start = clamp(measured ? g.first : TYPICAL_START, 20_000, 200_000)
+  const start = clamp(measured ? g.first : (own?.start ?? TYPICAL_START), 20_000, 200_000)
   const growth = clamp(
-    measured ? (g.last - g.first) / (g.replies - 1) : TYPICAL_GROWTH_PER_REPLY,
+    measured ? Math.max(g.grown ?? 0, g.last - g.first) / (g.replies - 1) : (own?.growth ?? TYPICAL_GROWTH_PER_REPLY),
     300,
     5_000,
   )
-  const perPrompt = clamp(measured ? g.replies / g.prompts : TYPICAL_REPLIES_PER_PROMPT, 1.5, 15)
+  const perPrompt = clamp(measured ? g.replies / g.prompts : (own?.perPrompt ?? TYPICAL_REPLIES_PER_PROMPT),
+    1.5,
+    15,
+  )
   const bestReplies = Math.sqrt((2 * RESTART_COST) / (0.1 * growth))
   const prompts = clamp(round5(bestReplies / perPrompt), MIN_PROMPTS, MAX_PROMPTS)
   const tokensThen = start + growth * prompts * perPrompt
@@ -45,7 +57,7 @@ export function share(prompts: number, percent: number, limits: Limits): number 
 }
 
 export function headline(s: number): string {
-  return s >= 1 ? 'Time to hand off' : s >= 0.75 ? 'Getting full' : 'Plenty of room'
+  return s >= 1 ? 'Time to hand off' : s >= 0.75 ? 'Filling up' : 'Plenty of room'
 }
 
 // One short line about whichever limit is closer. Prompts win a tie.
@@ -59,6 +71,27 @@ export function detail(prompts: number, percent: number, limits: Limits): string
   }
   const left = limits.percent - percent
   return left > 0 ? `Memory ${left}% from its limit` : 'Memory limit reached'
+}
+
+// After about an hour with no reply, Claude re-reads the whole session at full price.
+// A large session is then cheaper to hand off than to carry on (Glance.pauseNote).
+// The cost is a cliff at the hour, and asking for a handoff note after it pays the full price
+// too, so the useful warning comes before it, from 45 minutes. The hour is for Claude plans.
+// Pay-per-use gets five minutes, so there the early warning would not be true and is left out.
+const PAUSE_MS = 3_600_000
+const PAUSE_WARNING_MS = 2_700_000
+const PAUSE_TOKENS = 100_000
+
+// 'soon' with the minutes left before the hour, 'late' after it, or nothing.
+export type Pause = { stage: 'soon'; minutes: number } | { stage: 'late' } | undefined
+
+export function pause(idleMs: number, tokens: number, tidied: boolean, hasPlan: boolean): Pause {
+  if (tokens < PAUSE_TOKENS || tidied) return undefined
+  if (idleMs >= PAUSE_MS) return { stage: 'late' }
+  if (hasPlan && idleMs >= PAUSE_WARNING_MS) {
+    return { stage: 'soon', minutes: Math.max(1, Math.ceil((PAUSE_MS - idleMs) / 60_000)) }
+  }
+  return undefined
 }
 
 // "Topic" becomes "Topic (1)", "Topic (1)" becomes "Topic (2)". A count at the

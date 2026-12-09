@@ -30,6 +30,22 @@ export function sharedColors(text: unknown): number[][] | null {
   }
 }
 
+// The person's own typical session, worked out by the Mac app from their past sessions.
+// Null when the app has too few sessions to say, or is not installed.
+export type Typical = { start: number; growth: number; perPrompt: number }
+
+export function sharedTypical(text: unknown): Typical | null {
+  try {
+    const t = JSON.parse(String(text)).typical
+    const ok = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0
+    return t && ok(t.start) && ok(t.growth) && ok(t.perPrompt)
+      ? { start: t.start, growth: t.growth, perPrompt: t.perPrompt }
+      : null
+  } catch {
+    return null
+  }
+}
+
 // The dot size from that file: small, medium or large. Null when it is missing.
 export function sharedDotSize(text: unknown): 'small' | 'medium' | 'large' | null {
   try {
