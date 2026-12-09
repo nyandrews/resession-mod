@@ -585,8 +585,8 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {title && (
-          // Same weight and grey as the words beside it. Only at the limit does it turn orange.
-          <Text dimColor={!isDue} color={isDue ? ORANGE : undefined}>
+          // Same weight and grey as the words beside it. It turns orange at the limit and during a long pause.
+          <Text dimColor={!isDue && !paused} color={isDue || paused ? ORANGE : undefined}>
             {title}
           </Text>
         )}
