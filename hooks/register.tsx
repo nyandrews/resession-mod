@@ -45,7 +45,7 @@ function freshSessionLink(): string {
     'Tell me where my last session stopped, in a few plain lines.',
     'Ask me what to work on next.',
   ]
-  if (id) steps.push('Offer to put the old session away. If I say no, leave it.')
+  if (id) steps.push('Ask me: "Archive the previous session, or keep it open?" If I say keep it open, leave it.')
   if (seen.title) steps.push(`Rename this session to "${nextHandoffName(seen.title)}".`)
   const ask =
     'Pick up where I left off.\n\n' +

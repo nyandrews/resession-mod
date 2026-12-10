@@ -420,7 +420,7 @@ test('Hand off sends the same message as the Mac app', async ($, on) => {
     'Pick up where I left off.\n\n' +
       '1. Tell me where my last session stopped, in a few plain lines.\n' +
       '2. Ask me what to work on next.\n' +
-      '3. Offer to put the old session away. If I say no, leave it.\n' +
+      '3. Ask me: "Archive the previous session, or keep it open?" If I say keep it open, leave it.\n' +
       '4. Rename this session to "Mod work (3)".\n\n' +
       'Keep it short and in everyday words.\n\n' +
       'For Claude: the last session is saved at /saved/abc-123.jsonl (session id abc-123).',
