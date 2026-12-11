@@ -185,13 +185,16 @@ test('a changed prompt limit is respected', { options: { limits: 'my-own', maxPr
   await ui.unmount()
 })
 
-test('with no plan limits reported, the dollar cost shows instead', OWN, async ($, on) => {
+test('with no plan limits reported, the row ends after the session numbers, with no dollar cost', OWN, async ($, on) => {
   stub(on, 3, 12, 0.5, [])
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
-  expect(line).toContain('$0.50')
+  expect(line).toContain('3 of 40 prompts')
+  expect(line).toContain('20% of limit')
+  expect(line).not.toContain('$')
+  expect(line).not.toContain('│')
   expect(line).not.toContain('plan')
   await ui.unmount()
 })

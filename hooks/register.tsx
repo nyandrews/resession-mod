@@ -526,12 +526,12 @@ export const register: Register = (on, options) => {
       : isFilling
         ? `${detail(r.prompts, r.percent ?? 0, limits)} · `
         : ''
-    // Plan users see how much of their plan is used. Dollars only show when
-    // Claude reports no plan limits (pay-per-use), where they are a real cost.
-    const dollars = r.usd == null ? '' : `$${r.usd.toFixed(2)}`
+    // Plan users see how much of their plan is used. With no plan limits reported
+    // the row ends after the session's numbers. No dollar figure shows, as in the
+    // Mac app: Claude sometimes leaves the plan limits out for plan users too.
     const plans = hasPlan
       ? planText(r, r.now ?? (await timeNow($)))
-      : { full: dollars, short: dollars, bare: dollars }
+      : { full: '', short: '', bare: '' }
     // A thin upright line parts this session's numbers from the plan's.
     const withPlan = (session: string, plan: string) => (plan ? `${session} │ ${plan}` : session)
     // From the fullest row to the barest. The first that fits the room shows.
