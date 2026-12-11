@@ -1,6 +1,6 @@
 {
   "name": "resession",
-  "version": "2026.12.29",
+  "version": "2026.12.30",
   "description": "Shows how full the session is, with prompt count, memory and plan usage above the prompt box, and a hand off button for starting a fresh session.",
   "types": "./types/index.d.ts",
   "userConfig": {

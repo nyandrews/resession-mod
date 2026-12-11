@@ -30,6 +30,40 @@ const HANDOFF_ASK =
   'what is done, what is left to do next, and any files, decisions or instructions the next session needs. ' +
   'Then start a new session that begins from that note if you can. If you cannot, show me the note so I can paste it into a new session.'
 
+// On desktop the old session writes the note first, then the new session opens by itself
+// and reads it. A very long chat is too big for the new session to read, a note is not.
+// The Mac app saves its note in the same place, so the two never clash.
+let noteWanted = ''
+
+function noteAsk(path: string): string {
+  return (
+    'This session has reached my limit. Before anything else, write a handoff note for a fresh session and save it at ' +
+    `${path}. Do not start a new session, it opens by itself once the note is saved. ` +
+    'The note must say: what we are working on, what is done, what is left to do next in order, ' +
+    'and any files, decisions or instructions the next session needs. Keep it to one page, in plain words.'
+  )
+}
+
+async function notePathFor($: any): Promise<string> {
+  try {
+    const home = await $.env.get('HOME')
+    const id = seen.path ? seen.path.split('/').pop()!.replace(/\.jsonl$/, '') : ''
+    if (home && id) return `${home}/.claude/projects/resession-handoffs/${id}.md`
+  } catch {
+    // no home folder here: the new session opens without a note
+  }
+  return ''
+}
+
+async function openFreshSession($: any, note: string): Promise<boolean> {
+  try {
+    const opened = await $.process.run(['open', freshSessionLink(note)])
+    return opened.exitCode === 0
+  } catch {
+    return false // no `open` here: not a Mac
+  }
+}
+
 // In the desktop app on a Mac, Hand off opens the new session itself, with the same
 // link and wording as the Mac app's button. Asking Claude to open one does not work:
 // a request sent by a button does not count as the person's own, so Claude is refused.
@@ -38,21 +72,23 @@ let folder = ''
 
 // The same message the Mac app's button sends. Plain words for the person reading
 // it. The file and ID go last, labelled for Claude.
-function freshSessionLink(): string {
+function freshSessionLink(note = ''): string {
   const path = seen.path || 'the newest session file'
   const id = seen.path ? seen.path.split('/').pop()!.replace(/\.jsonl$/, '') : ''
   const steps = [
     'Tell me where my last session stopped, in a few plain lines.',
     'Ask me what to work on next.',
   ]
-  if (id) steps.push('Ask me: "Archive the previous session, or keep it open?" If I say keep it open, leave it.')
+  if (note) steps.unshift(`Read the note at ${note} first. It says where my last session stopped.`)
+  if (id) steps.push('Archive the previous session and tell me in one line that you did. Leave it open only if I say to keep it open.')
   if (seen.title) steps.push(`Rename this session to "${nextHandoffName(seen.title)}".`)
   const ask =
     'Pick up where I left off.\n\n' +
     steps.map((step, i) => `${i + 1}. ${step}`).join('\n') +
     '\n\nKeep it short and in everyday words.' +
     `\n\nFor Claude: the last session is saved at ${path}` +
-    (id ? ` (session id ${id}).` : '.')
+    (id ? ` (session id ${id}).` : '.') +
+    (note ? ' It can be very long, so search it for a detail only. Do not read it from the top.' : '')
   // The folder the session works in now. It can move after the session starts.
   const where = seen.cwd || folder
   const inFolder = where ? `&folder=${encodeURIComponent(where)}` : ''
@@ -469,6 +505,20 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (noteWanted) {
+      const note = noteWanted
+      noteWanted = ''
+      let isSaved = false
+      try {
+        isSaved = await $.fs.exists(note)
+      } catch {
+        // cannot look: open without the note
+      }
+      if (!isSaved) $.ui.toast('The note was not saved, so the new session opens without it.')
+      if (!(await openFreshSession($, isSaved ? note : ''))) {
+        $.ui.toast('The new session could not be opened. Ask Claude for a handoff note instead.')
+      }
+    }
     const r = await refresh($, own, isAutomatic)
     const isDue =
       r.prompts >= (r.maxPrompts ?? own.prompts) || (r.percent ?? 0) >= (r.maxPercent ?? own.percent)
@@ -487,12 +537,15 @@ export const register: Register = (on, options) => {
     // Claude app), fall back to asking for a note the person can paste.
     const handOff = async () => {
       if (e.surface === 'desktop') {
-        try {
-          const opened = await $.process.run(['open', freshSessionLink()])
-          if (opened.exitCode === 0) return
-        } catch {
-          // no `open` here: not a Mac
+        const note = await notePathFor($)
+        if (note) {
+          // Claude writes the note now. The new session opens when that turn is done.
+          noteWanted = note
+          await $.prompt.submit({ text: noteAsk(note), asUser: true })
+          $.ui.toast('Claude is writing a note first. Approve it if it asks. The new session opens by itself.')
+          return
         }
+        if (await openFreshSession($, '')) return
       }
       await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
       $.ui.toast('Claude is writing a handoff note. Approve the new session if it asks.')

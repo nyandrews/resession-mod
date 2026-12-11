@@ -105,6 +105,68 @@ test('on desktop, if the new session cannot be opened, Hand off asks for a note'
   await ui.unmount()
 })
 
+const RAN_OK = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+
+// Desktop with a saved chat: Claude writes the note first, then the new session opens.
+async function handOffWithNote($: any, on: any, isSaved: boolean) {
+  stubAuto(on, 99, 90)
+  stubFile(on, sessionFile(), isSaved)
+  on('env.get', () => ({ value: '/Users/me' }))
+  mock.clock(on, { now: NOW })
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
+  const ran: string[][] = []
+  const sent: string[] = []
+  const notices: string[] = []
+  on('process.run', (_: any, e: any) => {
+    ran.push(e.argv)
+    return RAN_OK
+  })
+  on('prompt.submit', (_: any, e: any) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', (_: any, e: any) => {
+    notices.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'handoff' })
+  return { ui, ran, sent, notices }
+}
+
+test('on desktop, Hand off has Claude write a note first and opens the new session after', async ($, on) => {
+  const { ui, ran, sent } = await handOffWithNote($, on, true)
+  const note = '/Users/me/.claude/projects/resession-handoffs/abc-123.md'
+  // Nothing opens yet. Claude is asked to write the note.
+  expect(ran.length).toBe(0)
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain(note)
+  expect(sent[0]).toContain('what is left to do next in order')
+  // When that turn ends, the new session opens and points at the note.
+  await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
+  expect(ran.length).toBe(1)
+  const asked = decodeURIComponent(ran[0][1])
+  expect(asked).toContain(`1. Read the note at ${note} first. It says where my last session stopped.`)
+  expect(asked).toContain('2. Tell me where my last session stopped')
+  expect(asked).toContain('Do not read it from the top.')
+  // Only once. The next turn does not open another.
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(ran.length).toBe(1)
+  await ui.unmount()
+})
+
+test('on desktop, if the note was not saved, the new session opens without it and says so', async ($, on) => {
+  const { ui, ran, notices } = await handOffWithNote($, on, false)
+  await $.turn.complete({ answer: 'sorry', reason: 'answer' } as any)
+  expect(ran.length).toBe(1)
+  const asked = decodeURIComponent(ran[0][1])
+  expect(asked).not.toContain('Read the note at')
+  expect(asked).toContain('1. Tell me where my last session stopped')
+  expect(notices.some(n => n.includes('note was not saved'))).toBe(true)
+  await ui.unmount()
+})
+
 test('in the terminal, Hand off asks for a note and opens nothing', OWN, async ($, on) => {
   stub(on, 40, 55, 3.2)
   const ran: string[][] = []
@@ -386,10 +448,10 @@ function sessionFile(): string {
   return rows.map(r => JSON.stringify(r)).join('\n') + '\n'
 }
 
-function stubFile(on: any, text: string) {
+function stubFile(on: any, text: string, exists = true) {
   const bytes = new TextEncoder().encode(text)
   on('session.info', () => ({ value: { transcriptPath: '/saved/abc-123.jsonl' } as any }))
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', () => ({ value: exists }))
   on('fs.stat', () => ({ value: { size: bytes.length } as any }))
   on('fs.read', (_: any, e: any) => ({
     value: { base64: bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)).toBase64() } as any,
@@ -423,7 +485,7 @@ test('Hand off sends the same message as the Mac app', async ($, on) => {
     'Pick up where I left off.\n\n' +
       '1. Tell me where my last session stopped, in a few plain lines.\n' +
       '2. Ask me what to work on next.\n' +
-      '3. Ask me: "Archive the previous session, or keep it open?" If I say keep it open, leave it.\n' +
+      '3. Archive the previous session and tell me in one line that you did. Leave it open only if I say to keep it open.\n' +
       '4. Rename this session to "Mod work (3)".\n\n' +
       'Keep it short and in everyday words.\n\n' +
       'For Claude: the last session is saved at /saved/abc-123.jsonl (session id abc-123).',
