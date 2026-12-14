@@ -1028,6 +1028,17 @@ test('pay-per-use gets no early warning, since its cheap time is five minutes', 
   await ui.unmount()
 })
 
+test('the hand off comes at the same amount of chat whatever the squeeze point', () => {
+  const fresh = { prompts: 1, replies: 1, first: 80_000, last: 80_000 }
+  for (const window of [300_000, 400_000, 500_000, 1_000_000]) {
+    const tokens = (autoLimits(fresh, window).percent * window) / 100
+    expect(Math.abs(tokens - 180_000)).toBeLessThanOrEqual(6_000)
+  }
+  // Never earlier than 100K, and never past 80% of where Claude squeezes.
+  expect(autoLimits(fresh, 1_000_000, { start: 20_000, growth: 300, perPrompt: 1.5 }).percent).toBe(10)
+  expect(autoLimits(fresh, 300_000, { start: 200_000, growth: 5_000, perPrompt: 15 }).percent).toBe(80)
+})
+
 test('growth leaves out the drop when Claude tidies a session', () => {
   const steady = autoLimits({ prompts: 10, replies: 101, first: 80_000, last: 480_000 }, 400_000)
   const tidied = autoLimits({ prompts: 10, replies: 101, first: 80_000, last: 90_000, grown: 400_000 }, 400_000)

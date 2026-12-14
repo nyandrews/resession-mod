@@ -19,6 +19,8 @@ const TYPICAL_START = 80_000
 const TYPICAL_GROWTH_PER_REPLY = 1_100
 const TYPICAL_REPLIES_PER_PROMPT = 5.5
 const RESTART_COST = 70_000
+// The earliest hand off, as an amount of chat. A quarter of the usual 400K.
+const MIN_HANDOFF_TOKENS = 100_000
 const MIN_PROMPTS = 15
 const MAX_PROMPTS = 40
 
@@ -47,7 +49,12 @@ export function autoLimits(
   const bestReplies = Math.sqrt((2 * RESTART_COST) / (0.1 * growth))
   const prompts = clamp(round5(bestReplies / perPrompt), MIN_PROMPTS, MAX_PROMPTS)
   const tokensThen = start + growth * prompts * perPrompt
-  const percent = clamp(round5((tokensThen / Math.max(window, 1)) * 100), 25, 80)
+  // The hand off point is an amount of chat, rounded to 20K, then shown as a share of where
+  // Claude squeezes. A person can move the squeeze point (300K, 400K, 1M), and the best
+  // moment to hand off does not move with it.
+  const size = Math.max(window, 1)
+  const tokens = clamp(Math.round(tokensThen / 20_000) * 20_000, MIN_HANDOFF_TOKENS, size * 0.8)
+  const percent = Math.round((tokens / size) * 100)
   return { prompts, percent }
 }
 
