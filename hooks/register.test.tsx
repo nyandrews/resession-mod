@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { autoLimits } from './limits'
+import { addReply, addSummary, addTyped, emptyCopy, renderCopy } from './chatcopy'
 
 const BAND = {
   plugin: 'resession',
@@ -111,7 +112,7 @@ test('on desktop, if the new session cannot be opened, Hand off asks for a note'
 const RAN_OK = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
 
 // Desktop with a saved chat: Claude writes the note first, then the new session opens.
-async function handOffWithNote($: any, on: any, isSaved: boolean) {
+async function handOffWithNote($: any, on: any, isSaved: boolean | (() => boolean)) {
   stubAuto(on, 99, 90)
   stubFile(on, sessionFile(), isSaved)
   on('env.get', () => ({ value: '/Users/me' }))
@@ -120,6 +121,11 @@ async function handOffWithNote($: any, on: any, isSaved: boolean) {
   const ran: string[][] = []
   const sent: string[] = []
   const notices: string[] = []
+  const written: Record<string, string> = {}
+  on('fs.write', (_: any, e: any) => {
+    written[e.path] = e.text
+    return { value: undefined }
+  })
   on('process.run', (_: any, e: any) => {
     ran.push(e.argv)
     return RAN_OK
@@ -135,7 +141,7 @@ async function handOffWithNote($: any, on: any, isSaved: boolean) {
   await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'handoff' })
-  return { ui, ran, sent, notices }
+  return { ui, ran, sent, notices, written }
 }
 
 test('on desktop, Hand off has Claude write a note first and opens the new session after', async ($, on) => {
@@ -157,6 +163,42 @@ test('on desktop, Hand off has Claude write a note first and opens the new sessi
   await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
   await ui.unmount()
+})
+
+test('on desktop, Hand off saves a trimmed copy of the chat and has Claude read it first', async ($, on) => {
+  const { ui, sent, written } = await handOffWithNote($, on, true)
+  const copy = '/Users/me/.claude/projects/resession-handoffs/abc-123-copy.md'
+  expect(written[copy]).toContain('# Trimmed copy of the last session')
+  expect(written[copy]).toContain('## Typed (10)\nprompt 9')
+  // Tool output is left out.
+  expect(written[copy]).not.toContain('tool_result')
+  expect(sent[0]).toContain(`First read all of the trimmed copy of this chat at ${copy}`)
+  await ui.unmount()
+})
+
+test('the trimmed copy keeps summaries whole and once, and cuts older answers to fit', () => {
+  const copy = emptyCopy()
+  addTyped(copy, { message: { content: 'start' } })
+  addReply(copy, { message: { content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', name: 'Edit', input: { file_path: '/w/a.ts' } }] } })
+  const long = 'chmod 644 fixed it. '.repeat(50)
+  addSummary(copy, { message: { content: long } })
+  addSummary(copy, { message: { content: long } })
+  for (let i = 1; i <= 60; i++) {
+    addTyped(copy, { message: { content: `question ${i}` } })
+    addReply(copy, { message: { content: [{ type: 'text', text: `checking ${i}` }] } })
+    addReply(copy, { message: { content: [{ type: 'text', text: `Answer ${i}. ` + 'x'.repeat(2000) }] } })
+  }
+  const text = renderCopy(copy, 60_000)
+  expect(text.length).toBeLessThanOrEqual(60_000)
+  expect(text.split("own summary of the chat").length - 1).toBe(1)
+  expect(text).toContain(long.trim())
+  expect(text).toContain('## Typed (61)\nquestion 60')
+  expect(text).not.toContain('checking 1\n')
+  expect(text).toContain('[cut]')
+  expect(text).toContain('checking 60')
+  expect(text).toContain('- /w/a.ts')
+  // Nothing typed, no copy.
+  expect(renderCopy(emptyCopy())).toBe('')
 })
 
 // The Mac app's Hand off leaves a small file. A mod running in that session then does its own Hand off.
@@ -209,8 +251,27 @@ test('a Hand off file for another session, or an old one, is ignored', async ($,
   expect(sent.length).toBe(0)
 })
 
+test('on desktop, if Claude asks something first, the new session waits for the note', async ($, on) => {
+  let isSaved = false
+  const { ui, ran, notices } = await handOffWithNote($, on, () => isSaved)
+  // Claude asks whether to save and stops. That is not the end, so nothing opens.
+  await $.turn.complete({ answer: 'Want me to save first?', reason: 'answer' } as any)
+  expect(ran.length).toBe(0)
+  expect(notices.some(n => n.includes('opens once the note is saved'))).toBe(true)
+  // The person answers, Claude writes the note, and then the new session opens with it.
+  isSaved = true
+  await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
+  expect(ran.length).toBe(1)
+  expect(decodeURIComponent(ran[0][1])).toContain('Read the note at')
+  await ui.unmount()
+})
+
 test('on desktop, if the note was not saved, the new session opens without it and says so', async ($, on) => {
   const { ui, ran, notices } = await handOffWithNote($, on, false)
+  // It waits a few turns in case Claude asked something first, then gives up.
+  await $.turn.complete({ answer: 'sorry', reason: 'answer' } as any)
+  await $.turn.complete({ answer: 'sorry', reason: 'answer' } as any)
+  expect(ran.length).toBe(0)
   await $.turn.complete({ answer: 'sorry', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
   const asked = decodeURIComponent(ran[0][1])
@@ -501,10 +562,10 @@ function sessionFile(): string {
   return rows.map(r => JSON.stringify(r)).join('\n') + '\n'
 }
 
-function stubFile(on: any, text: string, exists = true) {
+function stubFile(on: any, text: string, exists: boolean | (() => boolean) = true) {
   const bytes = new TextEncoder().encode(text)
   on('session.info', () => ({ value: { transcriptPath: '/saved/abc-123.jsonl' } as any }))
-  on('fs.exists', () => ({ value: exists }))
+  on('fs.exists', () => ({ value: typeof exists === 'function' ? exists() : exists }))
   on('fs.stat', () => ({ value: { size: bytes.length } as any }))
   on('fs.read', (_: any, e: any) => ({
     value: { base64: bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)).toBase64() } as any,

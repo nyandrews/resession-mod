@@ -4,6 +4,7 @@ import type { Register } from 'claude-code'
 import type { Reading } from '../types'
 import { autoLimits, detail, headline, nextHandoffName, pause, share } from './limits'
 import type { Limits } from './limits'
+import { addReply, addSummary, addTyped, emptyCopy, renderCopy, type Copy } from './chatcopy'
 import { HANDOFF_SIGNAL_FILE, SHARED_FILE, handOffSignal, sharedColors, sharedDotSize, sharedTypical, themeColors, type Typical } from './themes'
 
 const reading = atom(
@@ -26,6 +27,17 @@ const reading = atom(
 // note needs, so any copy of Claude can write it.
 // The same nine parts Claude writes for itself when a session fills up, with no length limit.
 // A head to head test on 12 Dec 2026 scored that fuller summary above our one page note.
+// Two rules for every note, in our own words. The same words as HandoffNote.rules in the Mac app.
+// A note is read later, when things may have moved on, and it may be shared, so no secrets.
+function NOTE_RULES(): string {
+  return (
+    'Begin the note with the date and time you wrote it, then this line: ' +
+    'Things may have changed since this was written. ' +
+    'Check that saved work, websites and online accounts are still as described before acting on anything here. ' +
+    'Leave out passwords, keys and sign-in codes. Write "removed" where one was.'
+  )
+}
+
 const NOTE_PARTS =
   'The note must have these nine parts, in this order: ' +
   '1. What I asked for and why. ' +
@@ -37,7 +49,8 @@ const NOTE_PARTS =
   '7. Tasks still open. ' +
   '8. What we were doing right at the end. ' +
   '9. The next step. ' +
-  'Be complete. There is no length limit.'
+  NOTE_RULES() +
+  ' Be complete. There is no length limit.'
 
 // A long session often ends with work not yet saved. Claude asks, it never saves on its own,
 // because saving can mean putting work online and not everyone keeps their work that way.
@@ -45,9 +58,10 @@ export const SAVE_FIRST =
   'If there is work in this project that is not saved yet, ask me first whether to save it, and wait for my answer. ' +
   'Do not save anything without my yes. '
 
-const HANDOFF_ASK =
+export const handOffAsk = (copy = '') =>
   'This session has reached my limit. ' +
   SAVE_FIRST +
+  copyStep(copy) +
   'Then write a handoff note for a fresh session. ' +
   'If you have a handoff skill, use it. Otherwise write the note yourself. ' +
   NOTE_PARTS +
@@ -58,11 +72,25 @@ const HANDOFF_ASK =
 // and reads it. A very long chat is too big for the new session to read, a note is not.
 // The Mac app saves its note in the same place, so the two never clash.
 let noteWanted = ''
+// Claude may stop to ask something before the note, such as whether to save. A stop with no
+// note yet is not the end, so the mod waits a few turns for it, then opens without it.
+const NOTE_TURNS = 3
+let noteTurns = 0
 
-function noteAsk(path: string): string {
+// A long chat has been squeezed, so Claude no longer remembers its middle. The mod saves a
+// trimmed copy of the whole chat first, and Claude reads it before writing.
+export function copyStep(copy: string): string {
+  return copy
+    ? `First read all of the trimmed copy of this chat at ${copy}, in parts if it is long. ` +
+        'It holds the whole chat, including parts you may no longer remember. Use it with what you remember. '
+    : ''
+}
+
+export function noteAsk(path: string, copy = ''): string {
   return (
     'This session has reached my limit. ' +
     SAVE_FIRST +
+    copyStep(copy) +
     'Then, before anything else, write a handoff note for a fresh session and save it at ' +
     `${path}. Do not start a new session, it opens by itself once the note is saved. ` +
     NOTE_PARTS
@@ -78,6 +106,21 @@ async function notePathFor($: any): Promise<string> {
     // no home folder here: the new session opens without a note
   }
   return ''
+}
+
+// Saves the trimmed copy next to the notes and answers where, or '' if it could not.
+async function saveCopy($: any): Promise<string> {
+  try {
+    await countPrompts($) // reads anything new in the chat first
+    const note = await notePathFor($)
+    const text = renderCopy(seen.copy)
+    if (!note || !text) return ''
+    const path = note.replace(/\.md$/, '-copy.md')
+    await $.fs.write(path, text)
+    return path
+  } catch {
+    return '' // the note is still written, from what Claude remembers
+  }
 }
 
 async function openFreshSession($: any, note: string): Promise<boolean> {
@@ -276,6 +319,8 @@ type Seen = {
   ids: Set<string>
   title: string
   cwd: string
+  // The trimmed copy of the chat, built as the file is read, for the handoff note.
+  copy: Copy
 }
 
 const nothingSeen = (path: string): Seen => ({
@@ -292,6 +337,7 @@ const nothingSeen = (path: string): Seen => ({
   ids: new Set(),
   title: '',
   cwd: '',
+  copy: emptyCopy(),
 })
 
 let seen = nothingSeen('')
@@ -361,12 +407,15 @@ function takeRow(row: any): void {
   }
   if (row?.type === 'user' && row.isCompactSummary === true) {
     seen.tidied = true
+    addSummary(seen.copy, row)
     return
   }
   if (isTypedPrompt(row)) {
     seen.count += 1
+    addTyped(seen.copy, row)
     return
   }
+  if (row?.type === 'assistant') addReply(seen.copy, row)
   const usage = row?.type === 'assistant' ? row.message?.usage : undefined
   if (!usage) return
   // Claude saves one reply as several rows. Count it once.
@@ -440,18 +489,20 @@ async function countPrompts($: any): Promise<number> {
 // to asking for a note the person can paste.
 let surface = ''
 async function startHandOff($: any, where: string): Promise<void> {
+  const copy = await saveCopy($)
   if (where === 'desktop') {
     const note = await notePathFor($)
     if (note) {
       // Claude writes the note now. The new session opens when that turn is done.
       noteWanted = note
-      await $.prompt.submit({ text: noteAsk(note), asUser: true })
+      noteTurns = 0
+      await $.prompt.submit({ text: noteAsk(note, copy), asUser: true })
       $.ui.toast('Claude is writing a note first. Approve it if it asks. The new session opens by itself.')
       return
     }
     if (await openFreshSession($, '')) return
   }
-  await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
+  await $.prompt.submit({ text: handOffAsk(copy), asUser: true })
   $.ui.toast('Claude is writing a handoff note. Approve the new session if it asks.')
 }
 
@@ -579,16 +630,22 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (noteWanted) {
       const note = noteWanted
-      noteWanted = ''
       let isSaved = false
+      let canLook = true
       try {
         isSaved = await $.fs.exists(note)
       } catch {
-        // cannot look: open without the note
+        canLook = false // cannot look: open without the note
       }
-      if (!isSaved) $.ui.toast('The note was not saved, so the new session opens without it.')
-      if (!(await openFreshSession($, isSaved ? note : ''))) {
-        $.ui.toast('The new session could not be opened. Ask Claude for a handoff note instead.')
+      noteTurns++
+      if (isSaved || !canLook || noteTurns >= NOTE_TURNS) {
+        noteWanted = ''
+        if (!isSaved) $.ui.toast('The note was not saved, so the new session opens without it.')
+        if (!(await openFreshSession($, isSaved ? note : ''))) {
+          $.ui.toast('The new session could not be opened. Ask Claude for a handoff note instead.')
+        }
+      } else {
+        $.ui.toast('Answer Claude to go on. The new session opens once the note is saved.')
       }
     }
     const r = await refresh($, own, isAutomatic)
