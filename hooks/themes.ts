@@ -55,3 +55,20 @@ export function sharedDotSize(text: unknown): 'small' | 'medium' | 'large' | nul
     return null
   }
 }
+
+// When the person presses Hand off in the Mac app, it leaves this small file in the same folder
+// (HandOffSignal in the app). A mod running in that session then does its own, better Hand off:
+// Claude writes the note and the new session opens by itself. Keep the name in step.
+export const HANDOFF_SIGNAL_FILE = '.claude/projects/.resession-handoff.json'
+
+export type HandOffSignal = { session: string; at: number }
+
+// Which session was asked, and when (milliseconds). Null when the file is missing or not as expected.
+export function handOffSignal(text: unknown): HandOffSignal | null {
+  try {
+    const t = JSON.parse(String(text))
+    return typeof t?.session === 'string' && t.session && Number.isFinite(t.at) ? { session: t.session, at: t.at } : null
+  } catch {
+    return null
+  }
+}

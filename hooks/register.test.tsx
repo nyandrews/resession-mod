@@ -60,6 +60,9 @@ test('at 40 prompts the handoff button appears and asks for a handoff', OWN, asy
   await ui.press({ key: 'handoff' })
   expect(sent.length).toBe(1)
   expect(sent[0]).toContain('handoff')
+  // Claude asks before saving unsaved work, and never saves on its own.
+  expect(sent[0]).toContain('ask me first whether to save it')
+  expect(sent[0]).toContain('Do not save anything without my yes')
   await ui.unmount()
 })
 
@@ -142,7 +145,7 @@ test('on desktop, Hand off has Claude write a note first and opens the new sessi
   expect(ran.length).toBe(0)
   expect(sent.length).toBe(1)
   expect(sent[0]).toContain(note)
-  expect(sent[0]).toContain('what is left to do next in order')
+  expect(sent[0]).toContain('Every message I typed, in order')
   // When that turn ends, the new session opens and points at the note.
   await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
@@ -154,6 +157,56 @@ test('on desktop, Hand off has Claude write a note first and opens the new sessi
   await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
   await ui.unmount()
+})
+
+// The Mac app's Hand off leaves a small file. A mod running in that session then does its own Hand off.
+async function appAsksForHandOff(on: any, signal: () => string) {
+  stubAuto(on, 99, 90)
+  const bytes = new TextEncoder().encode(sessionFile())
+  const isSignal = (e: any) => String(e.path).endsWith('.resession-handoff.json')
+  on('session.info', () => ({ value: { transcriptPath: '/saved/abc-123.jsonl' } as any }))
+  on('fs.exists', (_: any, e: any) => ({ value: isSignal(e) ? signal() !== '' : true }))
+  on('fs.stat', () => ({ value: { size: bytes.length } as any }))
+  on('fs.read', (_: any, e: any) =>
+    isSignal(e)
+      ? { value: signal() as any }
+      : { value: { base64: bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)).toBase64() } as any },
+  )
+  on('env.get', () => ({ value: '/Users/me' }))
+  const clock = mock.clock(on, { now: NOW })
+  const sent: string[] = []
+  on('prompt.submit', (_: any, e: any) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  return { clock, sent }
+}
+
+test('a Hand off asked for by the Mac app has Claude write the note, once', async ($, on) => {
+  let signal = ''
+  const { clock, sent } = await appAsksForHandOff(on, () => signal)
+  await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
+  await clock.advance(4000)
+  expect(sent.length).toBe(0)
+  signal = JSON.stringify({ session: 'abc-123', at: NOW })
+  await clock.advance(4000)
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('/Users/me/.claude/projects/resession-handoffs/abc-123.md')
+  expect(sent[0]).toContain('ask me first whether to save it')
+  // The same request is not acted on twice.
+  await clock.advance(10000)
+  expect(sent.length).toBe(1)
+})
+
+test('a Hand off file for another session, or an old one, is ignored', async ($, on) => {
+  let signal = JSON.stringify({ session: 'some-other-chat', at: NOW })
+  const { clock, sent } = await appAsksForHandOff(on, () => signal)
+  await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
+  await clock.advance(4000)
+  signal = JSON.stringify({ session: 'abc-123', at: NOW - 5 * 60_000 })
+  await clock.advance(4000)
+  expect(sent.length).toBe(0)
 })
 
 test('on desktop, if the note was not saved, the new session opens without it and says so', async ($, on) => {

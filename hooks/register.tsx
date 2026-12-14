@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Reading } from '../types'
 import { autoLimits, detail, headline, nextHandoffName, pause, share } from './limits'
 import type { Limits } from './limits'
-import { SHARED_FILE, sharedColors, sharedDotSize, sharedTypical, themeColors, type Typical } from './themes'
+import { HANDOFF_SIGNAL_FILE, SHARED_FILE, handOffSignal, sharedColors, sharedDotSize, sharedTypical, themeColors, type Typical } from './themes'
 
 const reading = atom(
   { plugin: 'resession', key: 'reading' } as const,
@@ -24,10 +24,34 @@ const reading = atom(
 
 // Works with or without a handoff skill installed: the ask spells out what the
 // note needs, so any copy of Claude can write it.
+// The same nine parts Claude writes for itself when a session fills up, with no length limit.
+// A head to head test on 12 Dec 2026 scored that fuller summary above our one page note.
+const NOTE_PARTS =
+  'The note must have these nine parts, in this order: ' +
+  '1. What I asked for and why. ' +
+  '2. The key ideas and terms. ' +
+  '3. The files that matter, by their exact names, and what changed in each. ' +
+  '4. Errors we hit and how each was fixed. ' +
+  '5. Problems solved and any still being worked on. ' +
+  '6. Every message I typed, in order. ' +
+  '7. Tasks still open. ' +
+  '8. What we were doing right at the end. ' +
+  '9. The next step. ' +
+  'Be complete. There is no length limit.'
+
+// A long session often ends with work not yet saved. Claude asks, it never saves on its own,
+// because saving can mean putting work online and not everyone keeps their work that way.
+export const SAVE_FIRST =
+  'If there is work in this project that is not saved yet, ask me first whether to save it, and wait for my answer. ' +
+  'Do not save anything without my yes. '
+
 const HANDOFF_ASK =
-  'This session has reached my limit. Please write a handoff note for a fresh session. ' +
-  'If you have a handoff skill, use it. Otherwise write the note yourself: what we are working on, ' +
-  'what is done, what is left to do next, and any files, decisions or instructions the next session needs. ' +
+  'This session has reached my limit. ' +
+  SAVE_FIRST +
+  'Then write a handoff note for a fresh session. ' +
+  'If you have a handoff skill, use it. Otherwise write the note yourself. ' +
+  NOTE_PARTS +
+  ' ' +
   'Then start a new session that begins from that note if you can. If you cannot, show me the note so I can paste it into a new session.'
 
 // On desktop the old session writes the note first, then the new session opens by itself
@@ -37,10 +61,11 @@ let noteWanted = ''
 
 function noteAsk(path: string): string {
   return (
-    'This session has reached my limit. Before anything else, write a handoff note for a fresh session and save it at ' +
+    'This session has reached my limit. ' +
+    SAVE_FIRST +
+    'Then, before anything else, write a handoff note for a fresh session and save it at ' +
     `${path}. Do not start a new session, it opens by itself once the note is saved. ` +
-    'The note must say: what we are working on, what is done, what is left to do next in order, ' +
-    'and any files, decisions or instructions the next session needs. Keep it to one page, in plain words.'
+    NOTE_PARTS
   )
 }
 
@@ -409,6 +434,51 @@ async function countPrompts($: any): Promise<number> {
   }
 }
 
+// Hand off, the same for the button here and for a request from the Mac app's button.
+// In the desktop app on a Mac Claude writes the note, then the new session opens. Anywhere
+// the new session cannot be opened (the terminal, another system, no Claude app), fall back
+// to asking for a note the person can paste.
+let surface = ''
+async function startHandOff($: any, where: string): Promise<void> {
+  if (where === 'desktop') {
+    const note = await notePathFor($)
+    if (note) {
+      // Claude writes the note now. The new session opens when that turn is done.
+      noteWanted = note
+      await $.prompt.submit({ text: noteAsk(note), asUser: true })
+      $.ui.toast('Claude is writing a note first. Approve it if it asks. The new session opens by itself.')
+      return
+    }
+    if (await openFreshSession($, '')) return
+  }
+  await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
+  $.ui.toast('Claude is writing a handoff note. Approve the new session if it asks.')
+}
+
+// The Mac app asks for a Hand off by leaving a small file. Act on it once, and only when it
+// names this session and is fresh, so an old file never starts one.
+let lastSignal = 0
+const SIGNAL_FRESH = 60_000
+async function readHandOffSignal($: any): Promise<void> {
+  if (surface !== 'desktop' || noteWanted || !seen.path) return
+  let text = ''
+  try {
+    const home = await $.env.get('HOME')
+    if (!home || !(await $.fs.exists(`${home}/${HANDOFF_SIGNAL_FILE}`))) return
+    text = String(await $.fs.read(`${home}/${HANDOFF_SIGNAL_FILE}`))
+  } catch {
+    return
+  }
+  const signal = handOffSignal(text)
+  if (!signal || signal.at <= lastSignal) return
+  const id = seen.path.split('/').pop()!.replace(/\.jsonl$/, '')
+  if (signal.session !== id) return
+  const now = await timeNow($)
+  if (now - signal.at > SIGNAL_FRESH) return
+  lastSignal = signal.at
+  await startHandOff($, surface)
+}
+
 // The Mac app's colors, when it has left its choice on this Mac. The app is in
 // charge: these win over the mod's own Colors setting.
 let appColors: number[][] | null = null
@@ -478,6 +548,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     if (typeof e.cwd === 'string') folder = e.cwd
+    if (typeof e.surface === 'string') surface = e.surface
     try {
       tick?.cancel()
       tick = $.clock.every(MINUTE, async () => {
@@ -486,6 +557,7 @@ export const register: Register = (on, options) => {
       })
       look?.cancel()
       look = $.clock.every(LOOK, async () => {
+        await readHandOffSignal($)
         if (!(await readAppColors($))) return
         // Saving the reading again redraws the row in the new colors and size.
         const at = await timeNow($)
@@ -533,23 +605,8 @@ export const register: Register = (on, options) => {
     const colors = appColors ?? ownColors
     const dotSize = appDotSize ? DOT_SIZES[appDotSize] : ownDotSize
     const { Box, Button, Text } = $.ui.resolve(e)
-    // Anywhere the new session cannot be opened (the terminal, another system, no
-    // Claude app), fall back to asking for a note the person can paste.
-    const handOff = async () => {
-      if (e.surface === 'desktop') {
-        const note = await notePathFor($)
-        if (note) {
-          // Claude writes the note now. The new session opens when that turn is done.
-          noteWanted = note
-          await $.prompt.submit({ text: noteAsk(note), asUser: true })
-          $.ui.toast('Claude is writing a note first. Approve it if it asks. The new session opens by itself.')
-          return
-        }
-        if (await openFreshSession($, '')) return
-      }
-      await $.prompt.submit({ text: HANDOFF_ASK, asUser: true })
-      $.ui.toast('Claude is writing a handoff note. Approve the new session if it asks.')
-    }
+    if (typeof e.surface === 'string') surface = e.surface
+    const handOff = () => startHandOff($, e.surface)
     // A value saved by an older copy of the mod has no limits in it yet.
     const maxPrompts = r.maxPrompts ?? own.prompts
     const maxPercent = r.maxPercent ?? own.percent
