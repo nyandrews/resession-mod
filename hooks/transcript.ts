@@ -1,5 +1,13 @@
 import { addReply, addSummary, addTyped, emptyCopy, type Copy } from './chatcopy'
 
+// Claude's engine has the newer Uint8Array.fromBase64. The checker's built-in list
+// is older and does not know it yet, so it is named here.
+declare global {
+  interface Uint8ArrayConstructor {
+    fromBase64(text: string): Uint8Array
+  }
+}
+
 // Reads the session's saved file the same way the Mac app does: typed prompts,
 // Claude's replies and how big the conversation was at each, the session's name
 // and its folder. A summary squeeze by Claude cannot restart the count. It

@@ -14,7 +14,7 @@ function resetLabel(resetsAt: string | null | undefined, now: number): ResetLabe
   if (Number.isNaN(at)) return null
   const left = at - now
   if (left <= 0) return null
-  if (left >= DAY) return { text: DAYS[new Date(at).getDay()], isCountdown: false }
+  if (left >= DAY) return { text: DAYS[new Date(at).getDay()] ?? '', isCountdown: false }
   const minutes = Math.ceil(left / MINUTE)
   const h = Math.floor(minutes / 60)
   const m = minutes % 60

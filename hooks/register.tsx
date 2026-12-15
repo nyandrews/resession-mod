@@ -200,11 +200,12 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // The prompt is sent first. If the band's update then fails, the prompt still goes as sent.
   on('prompt.submit', async ($, e, next) => {
     const result = await next(e)
     await refresh($, own, isAutomatic)
     return result
-  })
+  }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     if (noteWanted) {
@@ -298,8 +299,10 @@ export const register: Register = (on, options) => {
     // From the fullest row to the barest. The first that fits the room shows.
     // Words go before dots, and the session's numbers are never dropped. The reset
     // times go first.
+    const fullest = { dots: DOTS, words: withPlan(`${left}${head}`, plans.full) }
+    const barest = { dots: 1, words: head }
     const choices = [
-      { dots: DOTS, words: withPlan(`${left}${head}`, plans.full) },
+      fullest,
       { dots: DOTS, words: withPlan(`${left}${head}`, plans.short) },
       { dots: DOTS, words: withPlan(head, plans.short) },
       { dots: DOTS, words: withPlan(bare, plans.short) },
@@ -307,7 +310,7 @@ export const register: Register = (on, options) => {
       { dots: 1, words: withPlan(head, plans.short) },
       { dots: 1, words: withPlan(bare, plans.short) },
       { dots: 1, words: withPlan(bare, plans.bare) },
-      { dots: 1, words: head },
+      barest,
     ]
     // Cells taken by the headline, the button and the gaps around them.
     // The button is always there, as in the Mac app. Its words change at the limit.
@@ -315,8 +318,8 @@ export const register: Register = (on, options) => {
     const taken = (title ? title.length + 3 : 0) + press.length + 5
     const room = Number(e.props.bodyColumns)
     const row = !(room > 0)
-      ? choices[0]
-      : (choices.find(c => c.dots + 1 + taken + c.words.length <= room) ?? choices[choices.length - 1])
+      ? fullest
+      : (choices.find(c => c.dots + 1 + taken + c.words.length <= room) ?? barest)
     // One dot alone shows whichever is further along: prompt count or memory.
     const worst = Math.max(
       progress(r.prompts, maxPrompts),

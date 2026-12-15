@@ -25,16 +25,16 @@ export function memoryProgress(percent: number, limit: number): number {
 
 export function tone(p: number, colors: number[][]): string {
   const x = Math.min(1, Math.max(0, p))
+  const hex = (rgb: readonly number[]) => `#${rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
   for (let i = 0; i < AT.length - 1; i++) {
-    if (x <= AT[i + 1]) {
-      const t = (x - AT[i]) / (AT[i + 1] - AT[i])
-      const hex = colors[i].map((v, k) =>
-        Math.round(v + (colors[i + 1][k] - v) * t)
-          .toString(16)
-          .padStart(2, '0'),
-      )
-      return `#${hex.join('')}`
+    const from = AT[i] ?? 0
+    const to = AT[i + 1] ?? 1
+    const low = colors[i]
+    const high = colors[i + 1]
+    if (x <= to && low && high) {
+      const t = (x - from) / (to - from)
+      return hex(low.map((v, k) => v + ((high[k] ?? v) - v) * t))
     }
   }
-  return `#${colors[colors.length - 1].map(v => v.toString(16).padStart(2, '0')).join('')}`
+  return hex(colors[colors.length - 1] ?? [0, 0, 0])
 }

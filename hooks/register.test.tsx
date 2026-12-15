@@ -3,12 +3,34 @@ import { autoLimits } from './limits'
 import { addReply, addSummary, addTyped, emptyCopy, renderCopy } from './chatcopy'
 import { squeezeChoices, squeezeSize } from './themes'
 
+// The band as Claude's desktop app draws it. A width of 0 means "not known", so the fullest
+// row shows. Tests that need a set width use sized().
 const BAND = {
   plugin: 'resession',
   surface: 'desktop',
   component: 'AbovePrompt',
-  props: { hasSurvey: false },
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 1,
+    bodyColumns: 0,
+    scroll: { offset: 0, bodyRows: 0 },
+    view: {},
+  },
 } as const
+
+const sized = (bodyColumns: number) => ({ ...BAND, props: { ...BAND.props, bodyColumns } })
+
+// The fresh-session link a Hand off opened, or '' when nothing was opened.
+const opened = (ran: string[][], i = 0): string => ran[i]?.[1] ?? ''
+
+// Claude's engine has the newer Uint8Array.toBase64. The checker's built-in list is older.
+declare global {
+  interface Uint8Array<TArrayBuffer extends ArrayBufferLike = ArrayBufferLike> {
+    toBase64(): string
+  }
+}
 
 // The button is always there. Its words change at the limit.
 async function buttonWords(ui: any): Promise<string | undefined> {
@@ -85,10 +107,10 @@ test('on desktop, Hand off opens a new session and asks Claude for nothing', OWN
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'handoff' })
   expect(ran.length).toBe(1)
-  expect(ran[0][0]).toBe('open')
-  expect(ran[0][1].startsWith('claude://code/new?q=')).toBe(true)
-  expect(decodeURIComponent(ran[0][1])).toContain('Pick up where I left off.')
-  expect(ran[0][1]).toContain('&folder=%2FUsers%2Fme%2FMy%20Project')
+  expect(ran[0]?.[0]).toBe('open')
+  expect(opened(ran).startsWith('claude://code/new?q=')).toBe(true)
+  expect(decodeURIComponent(opened(ran))).toContain('Pick up where I left off.')
+  expect(opened(ran)).toContain('&folder=%2FUsers%2Fme%2FMy%20Project')
   expect(sent.length).toBe(0)
   await ui.unmount()
 })
@@ -156,7 +178,7 @@ test('on desktop, Hand off has Claude write a note first and opens the new sessi
   // When that turn ends, the new session opens and points at the note.
   await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
-  const asked = decodeURIComponent(ran[0][1])
+  const asked = decodeURIComponent(opened(ran))
   expect(asked).toContain(`1. Read the note at ${note} first. It says where my last session stopped.`)
   expect(asked).toContain('2. Tell me where my last session stopped')
   expect(asked).toContain('Do not read it from the top.')
@@ -290,7 +312,7 @@ test('on desktop, if Claude asks something first, the new session waits for the 
   isSaved = true
   await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
-  expect(decodeURIComponent(ran[0][1])).toContain('Read the note at')
+  expect(decodeURIComponent(opened(ran))).toContain('Read the note at')
   await ui.unmount()
 })
 
@@ -302,7 +324,7 @@ test('on desktop, if the note was not saved, the new session opens without it an
   expect(ran.length).toBe(0)
   await $.turn.complete({ answer: 'sorry', reason: 'answer' } as any)
   expect(ran.length).toBe(1)
-  const asked = decodeURIComponent(ran[0][1])
+  const asked = decodeURIComponent(opened(ran))
   expect(asked).not.toContain('Read the note at')
   expect(asked).toContain('1. Tell me where my last session stopped')
   expect(notices.some(n => n.includes('note was not saved'))).toBe(true)
@@ -364,7 +386,21 @@ test('memory is measured against the size Claude shows in /context', OWN, async 
         window: 1000000,
         tokens: 165000,
         percent: 16,
-        breakdown: { totalTokens: 165213, maxTokens: 400000, rawMaxTokens: 400000, percentage: 41, categories: [] },
+        breakdown: {
+          totalTokens: 165213,
+          maxTokens: 400000,
+          rawMaxTokens: 400000,
+          percentage: 41,
+          categories: [],
+          autocompactSource: 'auto',
+          gridRows: [],
+          model: 'claude-opus-5-5',
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          isAutoCompactEnabled: true,
+          apiUsage: null,
+        },
       },
       rateLimits: PLAN_LIMITS,
       cost: { usd: 1 },
@@ -404,7 +440,7 @@ test('with no plan limits reported, the row ends after the session numbers, with
 })
 
 // Too narrow for ten dots, so one dot shows.
-const TIGHT = { ...BAND, props: { hasSurvey: false, bodyColumns: 20 } } as const
+const TIGHT = sized(20)
 
 for (const [turns, color] of [
   [1, '#4b9f4a'],
@@ -439,8 +475,8 @@ function limitsWithResets(fiveHourLeft: number, weekLeft: number) {
   ]
 }
 
-const WIDE = { ...BAND, props: { hasSurvey: false, bodyColumns: 140 } } as const
-const NARROW = { ...BAND, props: { hasSurvey: false, bodyColumns: 90 } } as const
+const WIDE = sized(140)
+const NARROW = sized(90)
 
 test('with room, each plan limit says when it resets', OWN, async ($, on) => {
   mock.clock(on, { now: NOW })
@@ -527,7 +563,7 @@ test('at the Claude app\'s width the reset times go, and the memory share and te
   stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 80 } })
+  const ui = await $.ui.mount(sized(80))
   expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
     '12 of 40 · 35% of limit │ 5h 40% · week 18%',
   )
@@ -540,7 +576,7 @@ test('tighter still, the memory share and the ten dots both stay', OWN, async ($
   stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 68 } })
+  const ui = await $.ui.mount(sized(68))
   expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
     '12 of 40 · 35% of limit │ 5h 40% · week 18%',
   )
@@ -673,7 +709,7 @@ test('Hand off sends the same message as the Mac app', async ($, on) => {
 
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'handoff' })
-  const [link, inFolder] = ran[0][1].split('&folder=')
+  const [link = '', inFolder = ''] = opened(ran).split('&folder=')
   expect(decodeURIComponent(link.replace('claude://code/new?q=', ''))).toBe(
     'Pick up where I left off.\n\n' +
       '1. Tell me where my last session stopped, in a few plain lines.\n' +
@@ -713,7 +749,7 @@ test('the limit notice shows once, even when the count jumps past the limit', as
 })
 
 // The same three stages and words as the Mac app's window (Glance.swift).
-const ROOMY = { ...BAND, props: { hasSurvey: false, bodyColumns: 200 } } as const
+const ROOMY = sized(200)
 
 test('with plenty of room there is no headline', async ($, on) => {
   stubAuto(on, 11, 12)
@@ -762,7 +798,7 @@ test('in a narrow window the extra words go and the numbers stay', async ($, on)
   stubAuto(on, 12, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 60 } })
+  const ui = await $.ui.mount(sized(60))
   const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
   expect(line).toContain('12 of 15 · 27% of limit')
   expect(line).not.toContain('left')
@@ -839,7 +875,7 @@ test('a narrow window drops to one dot before it drops any numbers', async ($, o
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 64 } })
+  const ui = await $.ui.mount(sized(64))
   expect((await dotColors(ui)).length).toBe(1)
   expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
     '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
@@ -851,7 +887,7 @@ test('the word "prompts" goes before the ten dots do', async ($, on) => {
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 67 } })
+  const ui = await $.ui.mount(sized(67))
   expect((await dotColors(ui)).length).toBe(10)
   expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
     '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
@@ -863,7 +899,7 @@ test('with one dot, the word "prompts" goes before the plan numbers do', async (
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, bodyColumns: 58 } })
+  const ui = await $.ui.mount(sized(58))
   expect((await dotColors(ui)).length).toBe(1)
   expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
     '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
@@ -884,7 +920,7 @@ test('Hand off works before the limit too', async ($, on) => {
   expect(await buttonWords(ui)).toBe('Hand off')
   await ui.press({ key: 'handoff' })
   expect(ran.length).toBe(1)
-  expect(ran[0][1].startsWith('claude://code/new?q=')).toBe(true)
+  expect(opened(ran).startsWith('claude://code/new?q=')).toBe(true)
   await ui.unmount()
 })
 
@@ -1071,7 +1107,7 @@ test('a folder name with accents goes into Hand off unharmed', OWN, async ($, on
 
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'handoff' })
-  const [link, inFolder] = ran[0][1].split('&folder=')
+  const [link = '', inFolder = ''] = opened(ran).split('&folder=')
   expect(decodeURIComponent(inFolder)).toBe('/Users/me/Café Müller/日本')
   expect(decodeURIComponent(link)).toContain('Rename this session to "Café plan (1)"')
   await ui.unmount()
@@ -1130,7 +1166,7 @@ test('from 45 minutes a plan user is told to hand off while it is cheap', OWN, a
 test('pay-per-use gets no early warning, since its cheap time is five minutes', OWN, async ($, on) => {
   on('session.turns', () => ({ value: 99 }))
   on('session.usage', () => ({
-    value: { startedAt: 0, context: { window: 200000, percent: 10 }, cost: { usd: 1.5 } },
+    value: { startedAt: 0, context: { window: 200000, percent: 10 }, rateLimits: [], cost: { usd: 1.5 } },
   }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   mock.clock(on, { now: NOW })
@@ -1195,7 +1231,7 @@ test('the mod copies the squeeze choice for the Mac app, and only when it change
   const squeezeWrites = () => writes.filter(w => w.path === '/Users/me/.claude/projects/.resession-squeeze.json')
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   expect(squeezeWrites().length).toBe(1)
-  expect(JSON.parse(squeezeWrites()[0].text).models).toEqual({ 'claude-opus-5-5': 0 })
+  expect(JSON.parse((squeezeWrites()[0]?.text ?? '')).models).toEqual({ 'claude-opus-5-5': 0 })
   // Nothing changed: the file is left alone.
   await clock.advance(4000)
   expect(squeezeWrites().length).toBe(1)
@@ -1203,5 +1239,5 @@ test('the mod copies the squeeze choice for the Mac app, and only when it change
   settings = '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":500000}}}'
   await clock.advance(4000)
   expect(squeezeWrites().length).toBe(2)
-  expect(JSON.parse(squeezeWrites()[1].text).models).toEqual({ 'claude-opus-5-5': 500000 })
+  expect(JSON.parse((squeezeWrites()[1]?.text ?? '')).models).toEqual({ 'claude-opus-5-5': 500000 })
 })

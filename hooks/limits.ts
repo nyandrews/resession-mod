@@ -110,10 +110,10 @@ export function nextHandoffName(title: string): string {
   const atFront = base.match(/^\((\d+)\)(.*)$/s)
   if (atEnd) {
     count = Number(atEnd[2])
-    base = atEnd[1].trim()
+    base = (atEnd[1] ?? '').trim()
   } else if (atFront) {
     count = Number(atFront[1])
-    base = atFront[2].trim()
+    base = (atFront[2] ?? '').trim()
   }
   return `${base} (${count + 1})`
 }

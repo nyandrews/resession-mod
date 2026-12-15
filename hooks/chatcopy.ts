@@ -62,7 +62,8 @@ export function addReply(copy: Copy, row: any): void {
     .map((b: any) => b.text)
     .join(' ')
     .trim()
-  if (words && copy.turns.length) copy.turns[copy.turns.length - 1].replies.push(words)
+  const latest = copy.turns[copy.turns.length - 1]
+  if (words && latest) latest.replies.push(words)
   for (const b of content) {
     if (b?.type !== 'tool_use' || !EDIT_TOOLS.includes(b.name)) continue
     const path = b.input?.file_path ?? b.input?.notebook_path
@@ -84,8 +85,8 @@ function pieces(copy: Copy, limit: number | null): string[] {
       out.push(`## Typed (${typed})\n${turn.typed ?? ''}\n`)
     }
     let kept = turn.replies
-    if (limit !== null && i < count - RECENT_TURNS && kept.length) {
-      const last = kept[kept.length - 1]
+    const last = kept[kept.length - 1]
+    if (limit !== null && i < count - RECENT_TURNS && last !== undefined) {
       kept = [last.length <= limit ? last : last.slice(0, limit) + ' [cut]']
     }
     if (kept.length) out.push('Claude: ' + kept.join('\n\nClaude: ') + '\n')
