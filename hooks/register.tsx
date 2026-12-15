@@ -594,6 +594,38 @@ async function readAppColors($: any): Promise<boolean> {
   return true
 }
 
+// Claude reports the plan numbers only with a reply, so a new session has none until its
+// first answer, and a reply without them would blank them. They belong to the account, not
+// the chat, so the last ones seen are kept and shown until their window resets.
+type PlanLimit = { kind: string; percentUsed: number; resetsAt?: string }
+const PLAN_KEY = 'planLimits'
+const PLAN_KINDS = ['five_hour', 'seven_day']
+const FIVE_HOURS = 5 * 60 * 60_000
+
+export function stillCurrent(saved: { limits: PlanLimit[]; at: number } | undefined, now: number): PlanLimit[] {
+  if (!saved || !Array.isArray(saved.limits) || typeof saved.at !== 'number') return []
+  return saved.limits.filter(l => {
+    if (!PLAN_KINDS.includes(l.kind) || typeof l.percentUsed !== 'number') return false
+    const ends = l.resetsAt ? Date.parse(l.resetsAt) : NaN
+    // With no reset time, trust it no longer than the shorter window.
+    return Number.isFinite(ends) ? ends > now : now - saved.at < FIVE_HOURS
+  })
+}
+
+async function planLimits($: any, reported: readonly PlanLimit[] | undefined, now: number): Promise<readonly PlanLimit[]> {
+  const live = (reported ?? []).filter(l => PLAN_KINDS.includes(l.kind))
+  try {
+    if (live.length > 0) {
+      await $.store.set(PLAN_KEY, { limits: live.map(l => ({ ...l })), at: now })
+      return reported ?? []
+    }
+    const kept = stillCurrent(await $.store.get(PLAN_KEY), now)
+    return kept.length > 0 ? [...(reported ?? []), ...kept] : reported ?? []
+  } catch {
+    return reported ?? [] // no store here: show what Claude reported
+  }
+}
+
 // Reads the session again and saves what the bar shows. Automatic limits use the
 // Mac app's own sum. Otherwise the two numbers from settings are used.
 async function refresh($: any, own: Limits, isAutomatic: boolean): Promise<Reading> {
@@ -610,7 +642,8 @@ async function refresh($: any, own: Limits, isAutomatic: boolean): Promise<Readi
         appTypical,
       )
     : own
-  const fresh = toReading(prompts, fill(context), usage.cost?.usd, usage.rateLimits, now, max)
+  const limits = await planLimits($, usage.rateLimits, now)
+  const fresh = toReading(prompts, fill(context), usage.cost?.usd, limits, now, max)
   await update($, reading, () => fresh)
   return fresh
 }

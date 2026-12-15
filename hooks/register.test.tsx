@@ -455,6 +455,57 @@ test('with room, each plan limit says when it resets', OWN, async ($, on) => {
   await ui.unmount()
 })
 
+test('plan numbers stay when a later reply reports none, until their window resets', OWN, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  let reported: any[] = limitsWithResets(2 * HOUR, 51 * HOUR)
+  on('session.turns', () => ({ value: 12 }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000, percent: 21 }, rateLimits: reported, cost: { usd: 0 } },
+  }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(WIDE)
+  const plan = async () => (await ui.find({ type: 'Text', text: /prompts/ }))?.text ?? ''
+  expect(await plan()).toContain('40% of 5 hours')
+
+  // The next reply carries no plan numbers. The last ones still show.
+  reported = []
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(await plan()).toContain('40% of 5 hours')
+  expect(await plan()).toContain('18% of week')
+
+  // Three hours on, the 5 hour window has reset, so only the week is still shown.
+  await clock.set(NOW + 3 * HOUR)
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(await plan()).not.toContain('40%')
+  expect(await plan()).toContain('18% of week')
+  await ui.unmount()
+})
+
+test('a new session shows the last plan numbers before its first reply', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, { planLimits: { limits: limitsWithResets(2 * HOUR, 51 * HOUR), at: NOW - 10 * MIN } })
+  stub(on, 0, 0, 0, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(WIDE)
+  const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text ?? ''
+  expect(line).toContain('40% of 5 hours')
+  expect(line).toContain('18% of week')
+  await ui.unmount()
+})
+
+test('saved plan numbers past their reset are not shown', OWN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on, { planLimits: { limits: limitsWithResets(-HOUR, -MIN), at: NOW - 6 * HOUR } })
+  stub(on, 0, 0, 0, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount(WIDE)
+  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text ?? '').not.toContain('plan')
+  await ui.unmount()
+})
+
 test('when the full line would not fit, the short form shows', OWN, async ($, on) => {
   mock.clock(on, { now: NOW })
   const weekLeft = 51 * HOUR
