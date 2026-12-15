@@ -61,7 +61,7 @@ test('at 3 prompts the band shows the count and a plain Hand off button', OWN, a
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
   expect(line).toContain('3 of 40 prompts')
-  expect(line).toContain('20% of limit')
+  expect(line).toContain('20% full')
   expect(line).toContain('plan: 23.5% of 5 hours, 8% of week')
   // A plan user never sees a dollar figure.
   expect(line).not.toContain('$')
@@ -135,9 +135,10 @@ test('on desktop, if the new session cannot be opened, Hand off asks for a note'
 const RAN_OK = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
 
 // Desktop with a saved chat: Claude writes the note first, then the new session opens.
-async function handOffWithNote($: any, on: any, isSaved: boolean | (() => boolean)) {
+// A long chat Claude has squeezed gets the full note. A short one gets a short note.
+async function handOffWithNote($: any, on: any, isSaved: boolean | (() => boolean), isSqueezed = true) {
   stubAuto(on, 99, 90)
-  stubFile(on, sessionFile(), isSaved)
+  stubFile(on, sessionFile(isSqueezed), isSaved)
   on('env.get', () => ({ value: '/Users/me' }))
   mock.clock(on, { now: NOW })
   on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
@@ -149,9 +150,16 @@ async function handOffWithNote($: any, on: any, isSaved: boolean | (() => boolea
     written[e.path] = e.text
     return { value: undefined }
   })
+  // The mod asks git for the last save and the unsaved files. Opening the new session is the rest.
+  const git: string[][] = []
   on('process.run', (_: any, e: any) => {
-    ran.push(e.argv)
-    return RAN_OK
+    if (e.argv[0] !== 'git') {
+      ran.push(e.argv)
+      return RAN_OK
+    }
+    git.push(e.argv)
+    const stdout = e.argv.includes('log') ? 'Faster hand off\n' : ' M Sources/a.swift\n?? notes.md\n'
+    return { value: { ...RAN_OK.value, stdout } }
   })
   on('prompt.submit', (_: any, e: any) => {
     sent.push(e.text)
@@ -164,7 +172,7 @@ async function handOffWithNote($: any, on: any, isSaved: boolean | (() => boolea
   await $.session.start({ cwd: '/Users/me/Started Here', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'handoff' })
-  return { ui, ran, sent, notices, written }
+  return { ui, ran, sent, notices, written, git }
 }
 
 test('on desktop, Hand off has Claude write a note first and opens the new session after', async ($, on) => {
@@ -199,6 +207,37 @@ test('on desktop, Hand off saves a trimmed copy of the chat and has Claude read 
   await ui.unmount()
 })
 
+test('a short chat Claude has not squeezed gets a short note, with no chat copy to read', async ($, on) => {
+  const { ui, sent, written } = await handOffWithNote($, on, true, false)
+  const note = '/Users/me/.claude/projects/resession-handoffs/abc-123.md'
+  expect(sent[0]).toContain(note)
+  expect(sent[0]).toContain('under 400 words')
+  expect(sent[0]).toContain('1. What I asked for and why. 2. Where things stand. 3. What we were doing right at the end. 4. Tasks still open. 5. The next step.')
+  // Round 5 of the chain test (15 Dec 2026) lost four facts the full notes had carried.
+  expect(sent[0]).toContain('Copy across every such fact from the note this session began from')
+  expect(sent[0]).toContain('ask me first whether to save it')
+  expect(sent[0]).not.toContain('Every message I typed')
+  expect(sent[0]).not.toContain('trimmed copy')
+  expect(Object.keys(written).some(p => p.endsWith('-copy.md'))).toBe(false)
+  await ui.unmount()
+})
+
+test('the mod saves the folder, last save and unsaved files itself, and the new session reads them', async ($, on) => {
+  const { ui, ran, written, git } = await handOffWithNote($, on, true, false)
+  const note = '/Users/me/.claude/projects/resession-handoffs/abc-123.md'
+  const facts = '/Users/me/.claude/projects/resession-handoffs/abc-123-facts.md'
+  // Gathered once the note is saved, after any save Claude was asked to make.
+  expect(git.length).toBe(0)
+  await $.turn.complete({ answer: 'saved', reason: 'answer' } as any)
+  expect(git.every(argv => argv.includes('/Users/me/Moved Here'))).toBe(true)
+  expect(written[facts]).toContain('Folder: /Users/me/Moved Here')
+  expect(written[facts]).toContain('Last save: Faster hand off')
+  expect(written[facts]).toContain('Not saved yet:\n- Sources/a.swift (changed)\n- notes.md (new)')
+  const asked = decodeURIComponent(opened(ran))
+  expect(asked).toContain(`1. Read the note at ${note} first. It says where my last session stopped. The folder, last save and unsaved files are at ${facts}.`)
+  await ui.unmount()
+})
+
 test('Hand off clears out our notes older than 30 days and leaves the rest', async ($, on) => {
   const day = 24 * 60 * 60_000
   const old = '11111111-2222-3333-4444-555555555555'
@@ -206,6 +245,7 @@ test('Hand off clears out our notes older than 30 days and leaves the rest', asy
   const files = [
     { name: `${old}.md`, days: 31 },
     { name: `${old}-copy.md`, days: 45 },
+    { name: `${old}-facts.md`, days: 40 },
     { name: `${fresh}.md`, days: 29 },
     { name: 'keep-me.md', days: 400 },
   ]
@@ -222,7 +262,7 @@ test('Hand off clears out our notes older than 30 days and leaves the rest', asy
   const { ui } = await handOffWithNote($, on, true)
   const dir = '/Users/me/.claude/projects/resession-handoffs'
   expect(listed).toEqual([dir])
-  expect(removed.sort()).toEqual([`${dir}/${old}-copy.md`, `${dir}/${old}.md`])
+  expect(removed.sort()).toEqual([`${dir}/${old}-copy.md`, `${dir}/${old}-facts.md`, `${dir}/${old}.md`])
   await ui.unmount()
 })
 
@@ -411,7 +451,7 @@ test('memory is measured against the size Claude shows in /context', OWN, async 
 
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
-  expect(line).toContain('68% of limit')
+  expect(line).toContain('68% full')
   await ui.unmount()
 })
 
@@ -432,7 +472,7 @@ test('with no plan limits reported, the row ends after the session numbers, with
   const ui = await $.ui.mount(BAND)
   const line = (await ui.find({ type: 'Text', text: /prompts/ }))?.text
   expect(line).toContain('3 of 40 prompts')
-  expect(line).toContain('20% of limit')
+  expect(line).toContain('20% full')
   expect(line).not.toContain('$')
   expect(line).not.toContain('│')
   expect(line).not.toContain('plan')
@@ -550,8 +590,8 @@ test('when the full line would not fit, the short form shows', OWN, async ($, on
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(NARROW)
-  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
-  expect(line).toContain('12 of 40 prompts · 35% of limit')
+  const line = (await ui.find({ type: 'Text', text: /% full/ }))?.text
+  expect(line).toContain('12 of 40 prompts · 35% full')
   expect((await dotColors(ui)).length).toBe(10)
   expect(line).toContain(`5h 40% ↻ 2h 10m · week 18% ↻ ${dayName(NOW + weekLeft)}`)
   expect(line).not.toContain('plan:')
@@ -563,9 +603,9 @@ test('at the Claude app\'s width the reset times go, and the memory share and te
   stub(on, 12, 21, 0, limitsWithResets(2 * HOUR + 10 * MIN, 51 * HOUR))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount(sized(80))
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
-    '12 of 40 · 35% of limit │ 5h 40% · week 18%',
+  const ui = await $.ui.mount(sized(77))
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toBe(
+    '12 of 40 · 35% full │ 5h 40% · week 18%',
   )
   expect((await dotColors(ui)).length).toBe(10)
   await ui.unmount()
@@ -577,8 +617,8 @@ test('tighter still, the memory share and the ten dots both stay', OWN, async ($
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(sized(68))
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
-    '12 of 40 · 35% of limit │ 5h 40% · week 18%',
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toBe(
+    '12 of 40 · 35% full │ 5h 40% · week 18%',
   )
   expect((await dotColors(ui)).length).toBe(10)
   await ui.unmount()
@@ -659,8 +699,9 @@ test('automatic limits show the button at 45% memory', async ($, on) => {
 // A saved session file: 10 typed prompts, 20 replies growing by 400 each from 50,000.
 // The Mac app's sum gives sqrt(2 * 70000 / 40) = 59 replies, at 2 replies a prompt
 // that is 30 prompts.
-function sessionFile(): string {
+function sessionFile(isSqueezed = false): string {
   const rows: any[] = [{ type: 'custom-title', customTitle: 'Mod work (2)' }]
+  if (isSqueezed) rows.push({ type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from an earlier one' } })
   for (let i = 0; i < 10; i++) {
     rows.push({ type: 'user', cwd: '/Users/me/Moved Here', message: { content: `prompt ${i}` } })
     rows.push({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } })
@@ -767,8 +808,8 @@ test('from three quarters of the way it says Filling up and how many prompts are
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /Filling/ }))?.text).toBe('Filling up')
-  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
-  expect(line).toContain('3 prompts left · 12 of 15 · 27% of limit │ plan: 23.5% of 5 hours')
+  const line = (await ui.find({ type: 'Text', text: /% full/ }))?.text
+  expect(line).toContain('3 prompts left · 12 of 15 · 27% full │ plan: 23.5% of 5 hours')
   expect(line).toContain('plan: 23.5% of 5 hours')
   expect(await buttonWords(ui)).toBe('Hand off')
   await ui.unmount()
@@ -779,7 +820,7 @@ test('when memory is the closer limit, Filling up speaks of memory', async ($, o
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(ROOMY)
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 89% of limit')
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 89% full')
   await ui.unmount()
 })
 
@@ -789,7 +830,7 @@ test('at the limit it says Time to hand off and the numbers stay', async ($, on)
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toContain('15 of 15 · 84% of limit │ plan:')
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toContain('15 of 15 · 84% full │ plan:')
   expect(await buttonWords(ui)).toBe('Hand off now')
   await ui.unmount()
 })
@@ -799,8 +840,8 @@ test('in a narrow window the extra words go and the numbers stay', async ($, on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(sized(60))
-  const line = (await ui.find({ type: 'Text', text: /of limit/ }))?.text
-  expect(line).toContain('12 of 15 · 27% of limit')
+  const line = (await ui.find({ type: 'Text', text: /% full/ }))?.text
+  expect(line).toContain('12 of 15 · 27% full')
   expect(line).not.toContain('left')
   expect(line).not.toContain('plan:')
   await ui.unmount()
@@ -866,7 +907,7 @@ test('an upright line parts the session numbers from the plan numbers', async ($
 
   const ui = await $.ui.mount(ROOMY)
   expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toBe(
-    '3 of 15 prompts · 27% of limit │ plan: 23.5% of 5 hours, 8% of week',
+    '3 of 15 prompts · 27% full │ plan: 23.5% of 5 hours, 8% of week',
   )
   await ui.unmount()
 })
@@ -875,10 +916,10 @@ test('a narrow window drops to one dot before it drops any numbers', async ($, o
   stubAuto(on, 3, 12)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const ui = await $.ui.mount(sized(64))
+  const ui = await $.ui.mount(sized(61))
   expect((await dotColors(ui)).length).toBe(1)
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
-    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toBe(
+    '3 of 15 · 27% full │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })
@@ -889,8 +930,8 @@ test('the word "prompts" goes before the ten dots do', async ($, on) => {
 
   const ui = await $.ui.mount(sized(67))
   expect((await dotColors(ui)).length).toBe(10)
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
-    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toBe(
+    '3 of 15 · 27% full │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })
@@ -901,8 +942,8 @@ test('with one dot, the word "prompts" goes before the plan numbers do', async (
 
   const ui = await $.ui.mount(sized(58))
   expect((await dotColors(ui)).length).toBe(1)
-  expect((await ui.find({ type: 'Text', text: /of limit/ }))?.text).toBe(
-    '3 of 15 · 27% of limit │ 5h 23.5% · week 8%',
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toBe(
+    '3 of 15 · 27% full │ 5h 23.5% · week 8%',
   )
   await ui.unmount()
 })

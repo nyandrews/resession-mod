@@ -5,7 +5,7 @@ import type { Reading } from '../types'
 import { autoLimits, detail, headline, pause, share } from './limits'
 import type { Limits } from './limits'
 import { HANDOFF_SIGNAL_FILE, handOffSignal, themeColors } from './themes'
-import { clearOldNotes, handOffAsk, noteAsk, notePathFor, openFreshSession, saveCopy } from './handoff'
+import { clearOldNotes, handOffAsk, noteAsk, notePathFor, openFreshSession, saveCopy, saveFacts } from './handoff'
 import { countPrompts, seen } from './transcript'
 import { DOTS, DOT_SIZES, UNLIT, memoryProgress, progress, tone } from './dots'
 import { planLimits, planText } from './plan'
@@ -94,14 +94,17 @@ const LOOK = 3_000
 let surface = ''
 async function startHandOff($: any, where: string): Promise<void> {
   await clearOldNotes($)
-  const copy = await saveCopy($)
+  // A chat Claude has not squeezed is still all in its memory, so no copy is needed.
+  await countPrompts($) // reads anything new in the chat first
+  const isShort = seen.squeezed === 0
+  const copy = isShort ? '' : await saveCopy($)
   if (where === 'desktop') {
     const note = await notePathFor($)
     if (note) {
       // Claude writes the note now. The new session opens when that turn is done.
       noteWanted = note
       noteTurns = 0
-      await $.prompt.submit({ text: noteAsk(note, copy), asUser: true })
+      await $.prompt.submit({ text: noteAsk(note, copy, isShort), asUser: true })
       $.ui.toast('Claude is writing a note first. Approve it if it asks. The new session opens by itself.')
       return
     }
@@ -221,7 +224,9 @@ export const register: Register = (on, options) => {
       if (isSaved || !canLook || noteTurns >= NOTE_TURNS) {
         noteWanted = ''
         if (!isSaved) $.ui.toast('The note was not saved, so the new session opens without it.')
-        if (!(await openFreshSession($, isSaved ? note : '', folder))) {
+        // Gathered now, after any save Claude was asked to make.
+        const facts = isSaved ? await saveFacts($, note, seen.cwd || folder) : ''
+        if (!(await openFreshSession($, isSaved ? note : '', folder, facts))) {
           $.ui.toast('The new session could not be opened. Ask Claude for a handoff note instead.')
         }
       } else {
@@ -271,10 +276,10 @@ export const register: Register = (on, options) => {
     const paused =
       !isDue && seen.lastAt > 0 ? pause(at - seen.lastAt, seen.last, seen.tidied, hasPlan) : undefined
     const title = paused ? 'Long pause' : isDue || isFilling ? headline(used) : ''
-    // Memory is written as a share of its limit, "54% of limit", the same words and
+    // Memory is written as a share of its limit, "54% full", the same words and
     // the same rounding as the Mac app's menu bar (MeterDots.swift).
     const memoryShare = Math.round(((r.percent ?? 0) / Math.max(1, maxPercent)) * 100)
-    const memory = r.percent == null ? '' : ` · ${memoryShare}% of limit`
+    const memory = r.percent == null ? '' : ` · ${memoryShare}% full`
     // Beside a headline the count is shortened to "12 of 15" to leave room.
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
     // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
