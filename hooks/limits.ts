@@ -77,7 +77,10 @@ export function detail(prompts: number, percent: number, limits: Limits): string
     return left === 0 ? 'Prompt limit reached' : `${-left} past the prompt limit`
   }
   const left = limits.percent - percent
-  return left > 0 ? `Memory ${left}% from its limit` : 'Memory limit reached'
+  // Written as a share of the limit, "35% full", the same words as the Mac app (Glance.swift).
+  return left > 0
+    ? `Memory ${Math.round((percent / Math.max(1, limits.percent)) * 100)}% full`
+    : 'Memory limit reached'
 }
 
 // After about an hour with no reply, Claude re-reads the whole session at full price.

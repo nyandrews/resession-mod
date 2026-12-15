@@ -820,7 +820,7 @@ test('when memory is the closer limit, Filling up speaks of memory', async ($, o
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(ROOMY)
-  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toContain('Memory 5% from its limit · 4 of 15 · 89% full')
+  expect((await ui.find({ type: 'Text', text: /% full/ }))?.text).toContain('Memory 89% full · 4 of 15')
   await ui.unmount()
 })
 

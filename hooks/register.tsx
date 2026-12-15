@@ -279,7 +279,9 @@ export const register: Register = (on, options) => {
     // Memory is written as a share of its limit, "54% full", the same words and
     // the same rounding as the Mac app's menu bar (MeterDots.swift).
     const memoryShare = Math.round(((r.percent ?? 0) / Math.max(1, maxPercent)) * 100)
-    const memory = r.percent == null ? '' : ` · ${memoryShare}% full`
+    const why = isFilling ? detail(r.prompts, r.percent ?? 0, limits) : ''
+    // When the line already starts with "Memory 89% full", it is not said again after the count.
+    const memory = r.percent == null || why.startsWith('Memory') ? '' : ` · ${memoryShare}% full`
     // Beside a headline the count is shortened to "12 of 15" to leave room.
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
     // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
@@ -291,7 +293,7 @@ export const register: Register = (on, options) => {
         ? `hand off within ${paused.minutes} min while it is cheap · `
         : 'a fresh start costs less · '
       : isFilling
-        ? `${detail(r.prompts, r.percent ?? 0, limits)} · `
+        ? `${why} · `
         : ''
     // Plan users see how much of their plan is used. With no plan limits reported
     // the row ends after the session's numbers. No dollar figure shows, as in the
