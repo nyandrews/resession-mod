@@ -176,6 +176,33 @@ test('on desktop, Hand off saves a trimmed copy of the chat and has Claude read 
   await ui.unmount()
 })
 
+test('Hand off clears out our notes older than 30 days and leaves the rest', async ($, on) => {
+  const day = 24 * 60 * 60_000
+  const old = '11111111-2222-3333-4444-555555555555'
+  const fresh = '66666666-7777-8888-9999-000000000000'
+  const files = [
+    { name: `${old}.md`, days: 31 },
+    { name: `${old}-copy.md`, days: 45 },
+    { name: `${fresh}.md`, days: 29 },
+    { name: 'keep-me.md', days: 400 },
+  ]
+  const listed: string[] = []
+  const removed: string[] = []
+  on('fs.list', (_: any, e: any) => {
+    listed.push(e.path)
+    return { value: files.map(f => ({ name: f.name, kind: 'file', size: 4, mtimeMs: NOW - f.days * day, isLink: false })) }
+  })
+  on('fs.remove', (_: any, e: any) => {
+    removed.push(e.path)
+    return { value: undefined }
+  })
+  const { ui } = await handOffWithNote($, on, true)
+  const dir = '/Users/me/.claude/projects/resession-handoffs'
+  expect(listed).toEqual([dir])
+  expect(removed.sort()).toEqual([`${dir}/${old}-copy.md`, `${dir}/${old}.md`])
+  await ui.unmount()
+})
+
 test('the trimmed copy keeps summaries whole and once, and cuts older answers to fit', () => {
   const copy = emptyCopy()
   addTyped(copy, { message: { content: 'start' } })

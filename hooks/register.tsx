@@ -108,6 +108,35 @@ async function notePathFor($: any): Promise<string> {
   return ''
 }
 
+// Hand off notes and their copies pile up in one folder. Each Hand off clears out the ones
+// older than 30 days, as the Mac app does. Only files named like ours are touched.
+export const KEEP_DAYS = 30
+const OUR_NOTE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(-copy)?\.md$/i
+
+export function isOurNote(name: string): boolean {
+  return OUR_NOTE.test(name)
+}
+
+async function clearOldNotes($: any): Promise<void> {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) return
+    const dir = `${home}/.claude/projects/resession-handoffs`
+    if (!(await $.fs.exists(dir))) return
+    const cutoff = (await timeNow($)) - KEEP_DAYS * 24 * 60 * 60_000
+    for (const entry of await $.fs.list(dir)) {
+      if (entry.kind !== 'file' || entry.isLink || !isOurNote(entry.name) || entry.mtimeMs >= cutoff) continue
+      try {
+        await $.fs.remove(`${dir}/${entry.name}`)
+      } catch {
+        // in use or not ours to remove: try again next Hand off
+      }
+    }
+  } catch {
+    // no folder or no file access here: nothing to clear
+  }
+}
+
 // Saves the trimmed copy next to the notes and answers where, or '' if it could not.
 async function saveCopy($: any): Promise<string> {
   try {
@@ -494,6 +523,7 @@ async function countPrompts($: any): Promise<number> {
 // to asking for a note the person can paste.
 let surface = ''
 async function startHandOff($: any, where: string): Promise<void> {
+  await clearOldNotes($)
   const copy = await saveCopy($)
   if (where === 'desktop') {
     const note = await notePathFor($)
