@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { autoLimits } from './limits'
 import { addReply, addSummary, addTyped, emptyCopy, renderCopy } from './chatcopy'
+import { squeezeChoices, squeezeSize } from './themes'
 
 const BAND = {
   plugin: 'resession',
@@ -1165,4 +1166,42 @@ test("Automatic starts from the person's own typical session when the Mac app kn
   expect(autoLimits(fresh, 400_000, null)).toEqual(builtIn)
   expect(autoLimits(fresh, 400_000, { start: 50_000, growth: 2_000, perPrompt: 5 })).toEqual({ prompts: 15, percent: 50 })
   expect(builtIn).toEqual({ prompts: 15, percent: 45 })
+})
+
+test('the squeeze choice is read from Claude settings in every form it is written', () => {
+  expect(squeezeSize('auto')).toBe(0)
+  expect(squeezeSize(300000)).toBe(300000)
+  expect(squeezeSize('500k')).toBe(500000)
+  expect(squeezeSize('1M')).toBe(1000000)
+  expect(squeezeSize('nonsense')).toBe(0)
+  expect(squeezeChoices('{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"300k"},"claude-sonnet-5-5":{"autoCompactWindow":"auto"},"other":{"x":1}}}'))
+    .toEqual({ 'claude-opus-5-5': 300000, 'claude-sonnet-5-5': 0 })
+  expect(squeezeChoices('{"theme":"dark"}')).toEqual({})
+  expect(squeezeChoices('{"modelSettings":')).toBe(null)
+})
+
+test('the mod copies the squeeze choice for the Mac app, and only when it changes', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  stub(on, 3, 10, 0)
+  on('env.get', () => ({ value: '/Users/me' }))
+  let settings = '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}'
+  on('fs.exists', () => ({ value: true }))
+  on('fs.read', (_: any, e: any) => ({ value: (e.path.endsWith('/.claude/settings.json') ? settings : '') as any }))
+  const writes: { path: string; text: string }[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push({ path: e.path, text: e.text })
+    return { value: undefined }
+  })
+  const squeezeWrites = () => writes.filter(w => w.path === '/Users/me/.claude/projects/.resession-squeeze.json')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(squeezeWrites().length).toBe(1)
+  expect(JSON.parse(squeezeWrites()[0].text).models).toEqual({ 'claude-opus-5-5': 0 })
+  // Nothing changed: the file is left alone.
+  await clock.advance(4000)
+  expect(squeezeWrites().length).toBe(1)
+  // Moved to 500K in Claude: the app hears of it within a few seconds.
+  settings = '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":500000}}}'
+  await clock.advance(4000)
+  expect(squeezeWrites().length).toBe(2)
+  expect(JSON.parse(squeezeWrites()[1].text).models).toEqual({ 'claude-opus-5-5': 500000 })
 })

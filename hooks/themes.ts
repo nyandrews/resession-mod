@@ -72,3 +72,35 @@ export function handOffSignal(text: unknown): HandOffSignal | null {
     return null
   }
 }
+
+// Where Claude squeezes a chat is a choice per model, saved in Claude's settings file
+// (modelSettings.<model>.autoCompactWindow). The Mac app is not allowed to read that file, so
+// the mod copies just those choices into this one for it (SqueezeShare in the app). 0 means
+// Auto. Keep the name in step.
+export const CLAUDE_SETTINGS_FILE = '.claude/settings.json'
+export const SQUEEZE_FILE = '.claude/projects/.resession-squeeze.json'
+
+// "300000", 300000, "300k" or "1m" as a size. "auto" or anything else is 0, Claude's own default.
+export function squeezeSize(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 10_000 ? Math.round(value) : 0
+  const text = String(value ?? '').trim().toLowerCase().replace(/,/g, '')
+  const scale = text.endsWith('m') ? 1_000_000 : text.endsWith('k') ? 1_000 : 1
+  const n = Number(scale === 1 ? text : text.slice(0, -1))
+  const size = Math.round(n * scale)
+  return text !== '' && Number.isFinite(n) && size >= 10_000 ? size : 0
+}
+
+// Each model's squeeze choice from Claude's settings text, or null when it cannot be read.
+export function squeezeChoices(text: unknown): Record<string, number> | null {
+  try {
+    const models = JSON.parse(String(text))?.modelSettings
+    if (!models || typeof models !== 'object') return {}
+    const out: Record<string, number> = {}
+    for (const [model, s] of Object.entries(models as Record<string, any>)) {
+      if (s && typeof s === 'object' && 'autoCompactWindow' in s) out[model] = squeezeSize(s.autoCompactWindow)
+    }
+    return out
+  } catch {
+    return null
+  }
+}
