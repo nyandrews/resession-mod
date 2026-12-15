@@ -146,7 +146,7 @@ function freshSessionLink(note: string, folder: string): string {
     'Ask me what to work on next.',
   ]
   if (note) steps.unshift(`Read the note at ${note} first. It says where my last session stopped.`)
-  if (id) steps.push('Archive the previous session and tell me in one line that you did. Leave it open only if I say to keep it open.')
+  if (id) steps.push('Ask me whether to archive the previous session. Archive it only if I say yes, then tell me in one line that you did.')
   if (seen.title) steps.push(`Rename this session to "${nextHandoffName(seen.title)}".`)
   const ask =
     'Pick up where I left off.\n\n' +
