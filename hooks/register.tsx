@@ -7,7 +7,7 @@ import type { Limits } from './limits'
 import { HANDOFF_SIGNAL_FILE, handOffSignal, themeColors } from './themes'
 import { clearOldNotes, handOffAsk, noteAsk, notePathFor, openFreshSession, saveCopy } from './handoff'
 import { countPrompts, seen } from './transcript'
-import { DOTS, DOT_SIZES, ORANGE, UNLIT, memoryProgress, progress, tone } from './dots'
+import { DOTS, DOT_SIZES, UNLIT, memoryProgress, progress, tone } from './dots'
 import { planLimits, planText } from './plan'
 import { fromApp, readAppColors, shareSqueeze } from './macapp'
 import { MINUTE, timeNow } from './time'
@@ -349,8 +349,10 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {title && (
-          // Same weight and grey as the words beside it. It turns orange at the limit and during a long pause.
-          <Text dimColor={!isDue && !paused} color={isDue || paused ? ORANGE : undefined}>
+          // Same weight and grey as the words beside it. At the limit and during a long pause it
+          // turns bold in the normal text color, readable on light and dark windows (Mark, 15 Dec
+          // 2026). Orange was too faint on a light window. The dots already carry the color.
+          <Text dimColor={!isDue && !paused} weight={isDue || paused ? 'semibold' : undefined}>
             {title}
           </Text>
         )}

@@ -1,12 +1,14 @@
+import { COLORS, METER } from './colors'
+
 // Five colors spread evenly over prompts 1 to 40. Which five comes from the
 // theme setting. Positions are (prompt - 1) / 39. Same values as the Mac app.
 export const AT = [0, 9 / 39, 19 / 39, 29 / 39, 1]
-export const ORANGE = '#fe8a18'
+export const ORANGE = `#${METER.original.light[3]}`
 // How many dots the row shows when there is room, as in the Mac app's menu bar.
 export const DOTS = 10
 // Dots not yet reached are drawn pale, so the lit ones stand out. A fixed light grey,
 // since Claude's own 'subtle' came out too dark to see on a dark window.
-export const UNLIT = '#cccccc'
+export const UNLIT = `#${COLORS.unlitDot}`
 // The three dot sizes, as in the Mac app. The terminal has one size and ignores it.
 // Each is one step below the words beside it or smaller, since the app's dots are
 // small next to its text (5, 7 and 9 points).

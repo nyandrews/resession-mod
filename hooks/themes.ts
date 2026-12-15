@@ -1,12 +1,10 @@
-// Same list as the Mac app (Sources/ResessionCore/MeterTheme.swift).
-// Keep the two lists in step.
-const ORIGINAL = ['4B9F4A', 'A5CA18', 'F2CD37', 'FE8A18', 'C91A09']
-export const THEMES: Record<string, string[]> = {
-  original: ORIGINAL,
-  'color-blind-safe': ['0072B2', '56B4E9', 'F0E442', 'E69F00', 'D55E00'],
-  'quiet-mono': ['A8A8A8', '8C8C8C', '707070', '545454', 'D9480F'],
-  ocean: ['2EC4B6', '3A9BD5', '3D6FD1', '5B4FC4', '8B2FB8'],
-}
+import { METER } from './colors'
+
+// Same list as the Mac app: both come from colors.json in the main folder (see colors.ts).
+export const THEMES: Record<string, string[]> = Object.fromEntries(
+  Object.entries(METER).map(([id, t]) => [id, t.light]),
+)
+const ORIGINAL = METER.original.light
 
 // Unknown names fall back to Original.
 export function themeColors(id: unknown): number[][] {
