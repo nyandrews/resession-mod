@@ -936,8 +936,44 @@ test('only what you typed counts as a prompt', OWN, async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount(BAND)
-  expect((await ui.find({ type: 'Text', text: /prompts/ }))?.text).toContain('4 of 40 prompts')
+  // The summary row also means Claude squeezed the chat, so the count shows beside the headline.
+  expect((await ui.find({ type: 'Text', text: /of 40/ }))?.text).toContain('4 of 40')
   await ui.unmount()
+})
+
+// Once Claude has squeezed a chat, details from the middle are gone (Glance.swift squeezedNote).
+const squeezedRows = [
+  { type: 'user', message: { content: 'go' } },
+  { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from an earlier one' } },
+  { type: 'user', message: { content: 'carry on' } },
+]
+
+test('after Claude squeezes the chat it is time to hand off, even with few prompts', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  stubFile(on, squeezedRows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount(ROOMY)
+  expect((await ui.find({ type: 'Text', text: /hand off/ }))?.text).toBe('Time to hand off')
+  expect((await ui.find({ type: 'Text', text: /of 40/ }))?.text).toContain('Claude squeezed this chat · 2 of 40')
+  expect(await buttonWords(ui)).toBe('Hand off now')
+  await ui.unmount()
+})
+
+test('after Claude squeezes the chat the notice says why, once', OWN, async ($, on) => {
+  stub(on, 99, 10, 0)
+  stubFile(on, squeezedRows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer ?? '' }))
+  const notices: string[] = []
+  on('ui.toast', (_: any, e: any) => {
+    notices.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  await $.turn.complete({ answer: 'ok', reason: 'answer' } as any)
+  expect(notices).toEqual(['Claude squeezed this chat. Time to hand off.'])
 })
 
 test('a folder name with accents goes into Hand off unharmed', OWN, async ($, on) => {

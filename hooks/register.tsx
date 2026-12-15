@@ -316,6 +316,9 @@ type Seen = {
   // When Claude last replied, and whether it has tidied the session since.
   lastAt: number
   tidied: boolean
+  // How many times Claude has squeezed this chat. Once it has, details from the middle are
+  // gone, so it is time to hand off whatever the count says. Same rule as the Mac app.
+  squeezed: number
   ids: Set<string>
   title: string
   cwd: string
@@ -334,6 +337,7 @@ const nothingSeen = (path: string): Seen => ({
   grown: 0,
   lastAt: 0,
   tidied: false,
+  squeezed: 0,
   ids: new Set(),
   title: '',
   cwd: '',
@@ -407,6 +411,7 @@ function takeRow(row: any): void {
   }
   if (row?.type === 'user' && row.isCompactSummary === true) {
     seen.tidied = true
+    seen.squeezed += 1
     addSummary(seen.copy, row)
     return
   }
@@ -649,9 +654,18 @@ export const register: Register = (on, options) => {
       }
     }
     const r = await refresh($, own, isAutomatic)
+    const isSqueezed = seen.squeezed > 0
     const isDue =
-      r.prompts >= (r.maxPrompts ?? own.prompts) || (r.percent ?? 0) >= (r.maxPercent ?? own.percent)
-    if (isDue && !isTold) $.ui.toast('Handoff limit reached. Time to hand off.')
+      isSqueezed ||
+      r.prompts >= (r.maxPrompts ?? own.prompts) ||
+      (r.percent ?? 0) >= (r.maxPercent ?? own.percent)
+    if (isDue && !isTold) {
+      $.ui.toast(
+        isSqueezed
+          ? 'Claude squeezed this chat. Time to hand off.'
+          : 'Handoff limit reached. Time to hand off.',
+      )
+    }
     isTold = isDue
     return next(e)
   })
@@ -669,7 +683,11 @@ export const register: Register = (on, options) => {
     const maxPercent = r.maxPercent ?? own.percent
     // The same three stages and the same words as the Mac app's window.
     const limits: Limits = { prompts: maxPrompts, percent: maxPercent }
-    const used = share(r.prompts, r.percent ?? 0, limits)
+    // Once Claude has squeezed the chat it is time to hand off, whatever the count says.
+    const isSqueezed = seen.squeezed > 0
+    const used = isSqueezed
+      ? Math.max(1, share(r.prompts, r.percent ?? 0, limits))
+      : share(r.prompts, r.percent ?? 0, limits)
     const isDue = used >= 1
     const isFilling = !isDue && used >= 0.75
     // After a long pause in a large session, say so in place of "Filling up".
@@ -686,7 +704,9 @@ export const register: Register = (on, options) => {
     const head = `${r.prompts} of ${maxPrompts}${title ? '' : ' prompts'}${memory}`
     // The barest count, "12 of 15". The word "prompts" goes before the ten dots do.
     const bare = `${r.prompts} of ${maxPrompts}${memory}`
-    const left = paused
+    const left = isSqueezed
+      ? 'Claude squeezed this chat · '
+      : paused
       ? paused.stage === 'soon'
         ? `hand off within ${paused.minutes} min while it is cheap · `
         : 'a fresh start costs less · '
